@@ -1,0 +1,15 @@
+{
+  "env": { "browser": true, "es2020": true },
+  "extends": "react-app",
+  "rules": {
+    "react/prop-types": "off",
+    "no-console": ["error", { "allow": ["warn", "error"] }],
+    "no-unused-vars": ["warn", { "argsIgnorePattern": "^_" }],
+    "comma-dangle": ["error", "never"],
+    "semi": ["error", "always"],
+    "quotes": ["error", "single", { "avoidDestructuring": false }],
+    "eqeqeq": "error",
+    "strict": ["error", "global"],
+    "react/jsx-filename-extension": [1, { "extensions": [".tsx", ".ts"] }]
+  }
+}

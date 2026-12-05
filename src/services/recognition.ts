@@ -1,0 +1,505 @@
+import type { Landmark } from './handTracking';
+
+// Types
+export interface SignTemplate {
+  id: string;
+  label: string;
+  meaning: string;
+  samples: LandmarkSequence[];
+}
+
+export interface LandmarkSequence {
+  frames: Landmark[][];
+  duration: number;
+  timestamp: number;
+}
+
+export interface RecognitionResult {
+  signId: string | null;
+  label: string;
+  meaning: string;
+  confidence: 'high' | 'low' | 'unknown';
+  distance: number;
+  allScores: Array<{ signId: string; label: string; distance: number }>;
+}
+
+export interface RecognitionConfig {
+  threshold: number;
+  minSamples: number;
+  maxFrames: number;
+  normalizeLength: number;
+}
+
+export interface VocabularyEvaluation {
+  testedSamples: number;
+  correctSamples: number;
+  accuracyPercent: number;
+  classes: number;
+  perSign: Array<{
+    signId: string;
+    label: string;
+    tested: number;
+    correct: number;
+    accuracyPercent: number;
+  }>;
+}
+
+// Default configuration
+export const DEFAULT_CONFIG: RecognitionConfig = {
+  threshold: 0.7,
+  minSamples: 5,
+  maxFrames: 60,
+  normalizeLength: 30,
+};
+
+// Landmark indices for key points (wrist + fingertips)
+const KEY_LANDMARKS = [0, 4, 8, 12, 16, 20]; // wrist, thumb tip, index tip, middle tip, ring tip, pinky tip
+
+function isValidLandmarkFrame(frame: unknown): frame is Landmark[] {
+  return (
+    Array.isArray(frame) &&
+    frame.length >= 21 &&
+    frame
+      .slice(0, 21)
+      .every(
+        (point) =>
+          !!point &&
+          Number.isFinite(point.x) &&
+          Number.isFinite(point.y) &&
+          Number.isFinite(point.z) &&
+          (point.visibility === undefined || Number.isFinite(point.visibility))
+      )
+  );
+}
+
+/**
+ * Normalize landmarks to be translation, scale, and rotation invariant
+ * Uses wrist as origin, normalizes by hand size (distance from wrist to middle finger MCP)
+ */
+export function normalizeLandmarks(landmarks: Landmark[]): Landmark[] {
+  if (landmarks.length < 21) return landmarks;
+
+  const wrist = landmarks[0];
+  const middleMcp = landmarks[9];
+
+  // Calculate hand scale (distance from wrist to middle MCP)
+  const scale =
+    Math.sqrt(
+      Math.pow(middleMcp.x - wrist.x, 2) +
+        Math.pow(middleMcp.y - wrist.y, 2) +
+        Math.pow(middleMcp.z - wrist.z, 2)
+    ) || 1;
+
+  // Normalize: translate to wrist origin, scale by hand size
+  return landmarks.map((lm) => ({
+    x: (lm.x - wrist.x) / scale,
+    y: (lm.y - wrist.y) / scale,
+    z: (lm.z - wrist.z) / scale,
+    visibility: lm.visibility,
+  }));
+}
+
+/**
+ * Extract key features from landmarks for recognition
+ * Uses relative positions of fingertips to wrist
+ */
+export function extractFeatures(landmarks: Landmark[]): number[] {
+  const normalized = normalizeLandmarks(landmarks);
+  const features: number[] = [];
+
+  // For each key landmark, compute relative position to wrist
+  for (const idx of KEY_LANDMARKS) {
+    if (normalized[idx]) {
+      features.push(normalized[idx].x);
+      features.push(normalized[idx].y);
+      features.push(normalized[idx].z);
+    } else {
+      features.push(0, 0, 0);
+    }
+  }
+
+  // Add pairwise distances between fingertips
+  const tips = [4, 8, 12, 16, 20];
+  for (let i = 0; i < tips.length; i++) {
+    for (let j = i + 1; j < tips.length; j++) {
+      const a = normalized[tips[i]];
+      const b = normalized[tips[j]];
+      if (a && b) {
+        const dist = Math.sqrt(
+          Math.pow(a.x - b.x, 2) + Math.pow(a.y - b.y, 2) + Math.pow(a.z - b.z, 2)
+        );
+        features.push(dist);
+      } else {
+        features.push(0);
+      }
+    }
+  }
+
+  // Add angles between fingers (relative to middle finger)
+  const middle = normalized[12]; // middle fingertip
+  const wrist = normalized[0];
+  if (middle && wrist) {
+    for (const tipIdx of [4, 8, 16, 20]) {
+      const tip = normalized[tipIdx];
+      if (tip) {
+        // Vector from wrist to middle, wrist to tip
+        const v1 = { x: middle.x - wrist.x, y: middle.y - wrist.y, z: middle.z - wrist.z };
+        const v2 = { x: tip.x - wrist.x, y: tip.y - wrist.y, z: tip.z - wrist.z };
+        const dot = v1.x * v2.x + v1.y * v2.y + v1.z * v2.z;
+        const mag1 = Math.sqrt(v1.x * v1.x + v1.y * v1.y + v1.z * v1.z);
+        const mag2 = Math.sqrt(v2.x * v2.x + v2.y * v2.y + v2.z * v2.z);
+        const angle =
+          mag1 * mag2 > 0 ? Math.acos(Math.max(-1, Math.min(1, dot / (mag1 * mag2)))) : 0;
+        features.push(angle);
+      } else {
+        features.push(0);
+      }
+    }
+  }
+
+  return features;
+}
+
+/**
+ * Resample sequence to fixed length using linear interpolation
+ */
+export function resampleSequence(features: number[][], targetLength: number): number[][] {
+  if (!Number.isInteger(targetLength) || targetLength < 1) return [];
+  if (features.length === 0) return Array.from({ length: targetLength }, () => []);
+  if (features.length === targetLength) return features;
+  if (targetLength === 1) return [[...features[0]]];
+
+  const result: number[][] = [];
+  const featureDim = features[0].length;
+
+  for (let i = 0; i < targetLength; i++) {
+    const srcIndex = (i * (features.length - 1)) / (targetLength - 1);
+    const lower = Math.floor(srcIndex);
+    const upper = Math.ceil(srcIndex);
+    const weight = srcIndex - lower;
+
+    if (lower === upper) {
+      result.push([...features[lower]]);
+    } else {
+      const interpolated = features[lower].map(
+        (val, dim) => val * (1 - weight) + features[upper][dim] * weight
+      );
+      result.push(interpolated);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Compute Euclidean distance between two feature vectors
+ */
+function euclideanDistance(a: number[], b: number[]): number {
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) {
+    const diff = a[i] - b[i];
+    sum += diff * diff;
+  }
+  return Math.sqrt(sum);
+}
+
+/**
+ * Dynamic Time Warping (DTW) distance between two sequences
+ * Returns normalized distance (0 = identical, higher = more different)
+ */
+export function dtwDistance(seq1: number[][], seq2: number[][]): number {
+  const n = seq1.length;
+  const m = seq2.length;
+
+  if (n === 0 || m === 0) return Infinity;
+  const featureCount = seq1[0]?.length ?? 0;
+  if (!featureCount || seq2[0]?.length !== featureCount) return Infinity;
+  if (
+    [...seq1, ...seq2].some(
+      (frame) => frame.length !== featureCount || frame.some((value) => !Number.isFinite(value))
+    )
+  )
+    return Infinity;
+
+  // Keep only the previous/current rows to bound memory for longer samples.
+  let previous = Array(m + 1).fill(Infinity);
+  previous[0] = 0;
+
+  for (let i = 1; i <= n; i++) {
+    const current = Array(m + 1).fill(Infinity);
+    for (let j = 1; j <= m; j++) {
+      const cost = euclideanDistance(seq1[i - 1], seq2[j - 1]);
+      current[j] =
+        cost +
+        Math.min(
+          previous[j], // insertion
+          current[j - 1], // deletion
+          previous[j - 1] // match
+        );
+    }
+    previous = current;
+  }
+
+  // Normalize by path length
+  const pathLength = n + m;
+  return previous[m] / pathLength;
+}
+
+/**
+ * Build sign templates from stored samples
+ */
+export function buildSignTemplates(signs: any[]): SignTemplate[] {
+  return signs
+    .filter((sign) => sign && Array.isArray(sign.samples))
+    .map((sign) => ({
+      id: sign.id,
+      label: sign.label,
+      meaning: sign.meaning,
+      samples: sign.samples
+        .filter((sample: any) => sample && Array.isArray(sample.landmarks))
+        .map((sample: any) => ({
+          frames: sample.landmarks,
+          duration: sample.duration,
+          timestamp: sample.timestamp,
+        })),
+    }));
+}
+
+/**
+ * Recognize a gesture sequence against trained templates
+ */
+export function recognizeGesture(
+  liveFrames: Landmark[][],
+  templates: SignTemplate[],
+  config: RecognitionConfig = DEFAULT_CONFIG
+): RecognitionResult {
+  const threshold =
+    Number.isFinite(config.threshold) && config.threshold > 0
+      ? config.threshold
+      : DEFAULT_CONFIG.threshold;
+  const minSamples =
+    Number.isInteger(config.minSamples) && config.minSamples > 0
+      ? config.minSamples
+      : DEFAULT_CONFIG.minSamples;
+  const normalizeLength =
+    Number.isInteger(config.normalizeLength) && config.normalizeLength > 1
+      ? config.normalizeLength
+      : DEFAULT_CONFIG.normalizeLength;
+  const maxFrames =
+    Number.isInteger(config.maxFrames) && config.maxFrames > 0
+      ? config.maxFrames
+      : DEFAULT_CONFIG.maxFrames;
+
+  const usableLiveFrames = Array.isArray(liveFrames) ? liveFrames.filter(isValidLandmarkFrame) : [];
+  if (usableLiveFrames.length < 3) {
+    return {
+      signId: null,
+      label: '',
+      meaning: '',
+      confidence: 'unknown',
+      distance: Infinity,
+      allScores: [],
+    };
+  }
+
+  if (templates.length === 0) {
+    return {
+      signId: null,
+      label: '',
+      meaning: 'No trained signs available',
+      confidence: 'unknown',
+      distance: Infinity,
+      allScores: [],
+    };
+  }
+
+  // Extract features from live frames
+  const liveFeatures = usableLiveFrames.slice(-maxFrames).map(extractFeatures);
+  const resampledLive = resampleSequence(liveFeatures, normalizeLength);
+
+  // Check if any sign has enough samples
+  const validTemplates = templates.filter((t) => t.samples.length >= minSamples);
+  if (validTemplates.length === 0) {
+    return {
+      signId: null,
+      label: '',
+      meaning: `Need ${minSamples}+ samples per sign for recognition`,
+      confidence: 'unknown',
+      distance: Infinity,
+      allScores: [],
+    };
+  }
+
+  // Compute DTW distance to each template's samples
+  const allScores: Array<{ signId: string; label: string; distance: number }> = [];
+
+  for (const template of validTemplates) {
+    let bestDistance = Infinity;
+
+    for (const sample of template.samples) {
+      if (!Array.isArray(sample.frames) || sample.frames.filter(isValidLandmarkFrame).length < 3)
+        continue;
+      const sampleFeatures = sample.frames.filter(isValidLandmarkFrame).map(extractFeatures);
+      const resampledSample = resampleSequence(sampleFeatures, normalizeLength);
+      const distance = dtwDistance(resampledLive, resampledSample);
+      bestDistance = Math.min(bestDistance, distance);
+    }
+
+    allScores.push({
+      signId: template.id,
+      label: template.label,
+      distance: bestDistance,
+    });
+  }
+
+  // Sort by distance (best match first)
+  const rankedScores = allScores
+    .filter((score) => Number.isFinite(score.distance))
+    .sort((a, b) => a.distance - b.distance);
+
+  const bestMatch = rankedScores[0];
+  const secondBest = rankedScores[1];
+  if (!bestMatch) {
+    return {
+      signId: null,
+      label: '',
+      meaning: 'No valid training samples found',
+      confidence: 'unknown',
+      distance: Infinity,
+      allScores: [],
+    };
+  }
+
+  // Determine confidence
+  let confidence: 'high' | 'low' | 'unknown' = 'unknown';
+  let recognizedSignId: string | null = null;
+  let recognizedLabel = '';
+  let recognizedMeaning = '';
+
+  if (bestMatch.distance < threshold) {
+    // A near-perfect score is not trustworthy if another class is equally close.
+    const wellSeparated =
+      !secondBest ||
+      secondBest.distance - bestMatch.distance >
+        Math.max(0.08, threshold * 0.15, bestMatch.distance * 0.2);
+    confidence = bestMatch.distance < threshold * 0.6 && wellSeparated ? 'high' : 'low';
+
+    recognizedSignId = bestMatch.signId;
+    const template = templates.find((t) => t.id === bestMatch.signId);
+    recognizedLabel = template?.label || bestMatch.label;
+    recognizedMeaning = template?.meaning || '';
+  } else {
+    confidence = 'unknown';
+    recognizedMeaning = "I don't recognize this sign";
+  }
+
+  return {
+    signId: recognizedSignId,
+    label: recognizedLabel,
+    meaning: recognizedMeaning,
+    confidence,
+    distance: bestMatch.distance,
+    allScores: rankedScores,
+  };
+}
+
+/**
+ * Leave-one-recording-out diagnostic for the user's saved vocabulary.
+ * This measures consistency with saved examples, not real-world accuracy.
+ */
+export function evaluateVocabulary(
+  templates: SignTemplate[],
+  config: RecognitionConfig = DEFAULT_CONFIG
+): VocabularyEvaluation {
+  const eligible = templates
+    .map((template) => ({
+      ...template,
+      samples: template.samples.filter(
+        (sample) => sample.frames.filter(isValidLandmarkFrame).length >= 3
+      ),
+    }))
+    .filter((template) => template.samples.length >= 2);
+
+  const perSign = eligible.map((expected) => {
+    let correct = 0;
+    let tested = 0;
+
+    expected.samples.forEach((sample, heldOutIndex) => {
+      const trainingTemplates = eligible.map((template) => ({
+        ...template,
+        samples:
+          template.id === expected.id
+            ? template.samples.filter((_, index) => index !== heldOutIndex)
+            : template.samples,
+      }));
+      const result = recognizeGesture(sample.frames, trainingTemplates, {
+        ...config,
+        minSamples: 1,
+      });
+      tested++;
+      if (result.signId === expected.id) correct++;
+    });
+
+    return {
+      signId: expected.id,
+      label: expected.label,
+      tested,
+      correct,
+      accuracyPercent: tested ? Math.round((correct / tested) * 100) : 0,
+    };
+  });
+
+  const testedSamples = perSign.reduce((total, row) => total + row.tested, 0);
+  const correctSamples = perSign.reduce((total, row) => total + row.correct, 0);
+  return {
+    testedSamples,
+    correctSamples,
+    accuracyPercent: testedSamples ? Math.round((correctSamples / testedSamples) * 100) : 0,
+    classes: eligible.length,
+    perSign,
+  };
+}
+
+/**
+ * Validate if a recording has sufficient quality for training
+ */
+export function validateTrainingSample(frames: Landmark[][]): { valid: boolean; issues: string[] } {
+  const issues: string[] = [];
+
+  if (frames.length < 5) {
+    issues.push('Too few frames (minimum 5)');
+  }
+
+  if (frames.length > 120) {
+    issues.push('Too many frames (maximum 120, ~3 seconds at 30fps)');
+  }
+
+  // Check hand visibility
+  let visibleFrames = 0;
+  let malformedFrames = 0;
+  for (const frame of frames) {
+    if (isValidLandmarkFrame(frame)) {
+      const wrist = frame[0];
+      if (wrist && (wrist.visibility === undefined || wrist.visibility > 0.5)) {
+        visibleFrames++;
+      }
+    } else {
+      malformedFrames++;
+    }
+  }
+
+  if (malformedFrames > frames.length * 0.3)
+    issues.push('Invalid landmark data in too many frames');
+
+  const visibilityRatio = visibleFrames / frames.length;
+  if (visibilityRatio < 0.7) {
+    issues.push(`Low hand visibility (${Math.round(visibilityRatio * 100)}% frames)`);
+  }
+
+  // Static handshapes are valid signs too; do not reject a steady pose as a bad sample.
+
+  return {
+    valid: issues.length === 0,
+    issues,
+  };
+}

@@ -1,0 +1,128 @@
+"""Local-only inference API for the 50-class Uzbek Sign Language model."""
+
+import asyncio
+import json
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import numpy as np
+import torch
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
+
+from backend.config import (
+    BUFFER_SIZE, CHANNELS, DEFAULT_SIGNS, HAND_DISAPPEAR_TOLERANCE,
+    MAX_LEN, MODEL_DIM, NUM_CLASSES,
+)
+from backend.model import SignLanguageModel
+from backend.preprocess import Preprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+WEIGHTS = ROOT / 'model' / 'best_model.pth'
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+model = None
+preprocess = None
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global model, preprocess
+    if not WEIGHTS.is_file():
+        raise RuntimeError(f'UzSL checkpoint not found: {WEIGHTS}')
+    torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
+    model = SignLanguageModel(MAX_LEN, CHANNELS, NUM_CLASSES, MODEL_DIM)
+    model.load_state_dict(torch.load(WEIGHTS, map_location=device, weights_only=True))
+    model.to(device).eval()
+    preprocess = Preprocess(MAX_LEN).to(device)
+    yield
+    model = None
+    preprocess = None
+
+
+app = FastAPI(title='SIGNAL local UzSL inference', version='1.0.0', lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.getenv('SIGNAL_CORS_ORIGINS', 'http://localhost:5173,http://127.0.0.1:5173').split(','),
+    allow_methods=['GET'],
+    allow_headers=['*'],
+)
+
+
+@app.get('/api/health')
+async def health():
+    return {
+        'ready': model is not None,
+        'language': 'uzsl',
+        'classes': len(DEFAULT_SIGNS),
+        'sequenceFrames': BUFFER_SIZE,
+        'compute': str(device),
+        'cameraFramesLeaveBrowser': False,
+    }
+
+
+def classify(frames: list[list[float]]) -> tuple[str, float]:
+    values = torch.from_numpy(np.asarray(frames, dtype=np.float32)).to(device)
+    features = preprocess(values).unsqueeze(0)
+    mask = torch.ones(1, MAX_LEN, dtype=torch.bool, device=device)
+    with torch.inference_mode():
+        probabilities = torch.softmax(model(features, mask), dim=-1)
+        confidence, index = probabilities.max(dim=-1)
+    return DEFAULT_SIGNS[index.item()], round(confidence.item(), 4)
+
+
+@app.websocket('/ws/infer')
+async def websocket_infer(socket: WebSocket):
+    await socket.accept()
+    frames: list[list[float]] = []
+    absent_frames = 0
+    hands_visible = False
+    try:
+        while True:
+            payload = json.loads(await socket.receive_text())
+            vector = payload.get('landmarks')
+            both_hands = payload.get('hasBothHands') is True
+            if not isinstance(vector, list) or len(vector) != 1662:
+                await socket.send_json({'error': '1662 ta MediaPipe Holistic qiymati kutilgan edi.'})
+                continue
+            try:
+                clean = np.asarray(vector, dtype=np.float32)
+            except (TypeError, ValueError):
+                await socket.send_json({'error': 'Landmark qiymatlari son bo‘lishi kerak.'})
+                continue
+            if not np.isfinite(clean).all():
+                await socket.send_json({'error': 'Landmark qiymatlarida yaroqsiz son bor.'})
+                continue
+
+            prediction = None
+            confidence = None
+            if both_hands:
+                absent_frames = 0
+                hands_visible = True
+                if len(frames) < BUFFER_SIZE:
+                    frames.append(clean.tolist())
+            elif hands_visible:
+                absent_frames += 1
+                if absent_frames > HAND_DISAPPEAR_TOLERANCE:
+                    hands_visible = False
+                    frames.clear()
+
+            if hands_visible and len(frames) == BUFFER_SIZE:
+                prediction, confidence = await run_in_threadpool(classify, frames)
+                frames.clear()
+
+            await socket.send_json({
+                'handsVisible': hands_visible,
+                'bufferSize': len(frames),
+                'bufferFull': prediction is not None,
+                'prediction': prediction,
+                'confidence': confidence,
+            })
+    except WebSocketDisconnect:
+        return
+    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        try:
+            await socket.send_json({'error': f'Kadr xabari o‘qilmadi: {exc}'})
+        except RuntimeError:
+            pass

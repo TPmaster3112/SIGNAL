@@ -1,0 +1,9 @@
+node_modules
+dist
+tests
+work
+.git
+.env
+.env.*
+.venv-uzsl
+uzsl-service
