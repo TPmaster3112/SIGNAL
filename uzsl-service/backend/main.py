@@ -102,6 +102,8 @@ async def websocket_infer(socket: WebSocket):
                 hands_visible = True
                 if len(frames) < BUFFER_SIZE:
                     frames.append(clean.tolist())
+                    if len(frames) == 1 or len(frames) % 8 == 0:
+                        print(f"DEBUG UzSL: hands={both_hands}, buffer={len(frames)}/{BUFFER_SIZE}", flush=True)
             elif hands_visible:
                 absent_frames += 1
                 if absent_frames > HAND_DISAPPEAR_TOLERANCE:

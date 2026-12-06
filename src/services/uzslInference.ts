@@ -18,8 +18,6 @@ class UzslInferenceService {
   private listeners = new Set<(state: UzslModelState, detail?: string) => void>();
   private predictionListeners = new Set<(prediction: UzslPrediction) => void>();
   private waitingForReply = false;
-  private cooldownFrames = 0;
-  private absentFrames = 0;
   private detail = '';
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -115,10 +113,6 @@ class UzslInferenceService {
       this.waitingForReply = false;
       try {
         const message = JSON.parse(event.data) as UzslPrediction;
-        if (message.prediction) {
-          this.cooldownFrames = 1;
-          this.absentFrames = 0;
-        }
         this.predictionListeners.forEach((listener) => listener(message));
       } catch {
         this.setState('error', 'Mahalliy modeldan o‘qib bo‘lmaydigan javob keldi');
@@ -147,13 +141,9 @@ class UzslInferenceService {
       vector.length !== 1662
     )
       return;
-    if (this.cooldownFrames > 0) {
-      this.absentFrames = bothHands ? 0 : this.absentFrames + 1;
-      if (this.absentFrames >= 6) this.cooldownFrames = 0;
-    }
     this.waitingForReply = true;
     this.socket.send(
-      JSON.stringify({ landmarks: vector, hasBothHands: bothHands && this.cooldownFrames === 0 })
+      JSON.stringify({ landmarks: vector, hasBothHands: bothHands })
     );
   }
 
@@ -161,8 +151,6 @@ class UzslInferenceService {
     this.clearReconnectTimer();
     this.clearHealthCheckTimer();
     this.waitingForReply = false;
-    this.cooldownFrames = 0;
-    this.absentFrames = 0;
     this.reconnectAttempt = 0;
     if (this.socket) {
       this.socket.onclose = null;

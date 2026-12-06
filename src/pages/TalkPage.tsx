@@ -109,7 +109,7 @@ const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
 
   useEffect(() => {
     if (activeLanguageCode !== 'uzsl' || !trackingSnapshot) return;
-    const hasBothHands = trackingSnapshot.hands.length > 0;
+    const hasBothHands = trackingSnapshot.hands.length >= 2;
     const vector = trackingSnapshot.signVector;
     if (vector) uzslInferenceService.sendFrame(vector, hasBothHands);
   }, [activeLanguageCode, trackingSnapshot]);
