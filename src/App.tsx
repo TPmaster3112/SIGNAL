@@ -10,6 +10,7 @@ import { EmergencyPage } from './pages/EmergencyPage';
 import { SignLanguagesPage } from './pages/SignLanguagesPage';
 import { PracticePage } from './pages/PracticePage';
 import { DictionaryPage } from './pages/DictionaryPage';
+import UzSLTrainingPage from './pages/UzSLTrainingPage';
 import { Toaster } from './components/Toaster';
 
 function AppLayout() {
@@ -35,6 +36,7 @@ function App() {
           <Route path="/sign-languages" element={<SignLanguagesPage />} />
           <Route path="/practice" element={<PracticePage />} />
           <Route path="/dictionary" element={<DictionaryPage />} />
+          <Route path="/learn" element={<UzSLTrainingPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Routes>

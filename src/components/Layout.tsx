@@ -5,6 +5,7 @@ import { InteractiveDotGrid } from './InteractiveDotGrid';
 const navigation = [
   { path: '/talk', label: 'Muloqot' },
   { path: '/dictionary', label: 'UzSL Lug‘at' },
+  { path: '/learn', label: 'UzSL O‘rganish' },
   { path: '/settings', label: 'Sozlamalar' },
 ];
 
