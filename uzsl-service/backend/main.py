@@ -3,6 +3,8 @@
 import asyncio
 import json
 import os
+import time
+from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -75,8 +77,9 @@ def classify(frames: list[list[float]]) -> tuple[str, float]:
 @app.websocket('/ws/infer')
 async def websocket_infer(socket: WebSocket):
     await socket.accept()
-    frames: list[list[float]] = []
+    frames = deque(maxlen=BUFFER_SIZE)
     absent_frames = 0
+    last_inference_time = 0.0
     hands_visible = False
     try:
         while True:
@@ -100,19 +103,20 @@ async def websocket_infer(socket: WebSocket):
             if both_hands:
                 absent_frames = 0
                 hands_visible = True
-                if len(frames) < BUFFER_SIZE:
-                    frames.append(clean.tolist())
-                    if len(frames) == 1 or len(frames) % 8 == 0:
-                        print(f"DEBUG UzSL: hands={both_hands}, buffer={len(frames)}/{BUFFER_SIZE}", flush=True)
+                frames.append(clean.tolist())
+                if len(frames) in (1, 8, 16, 24):
+                    print(f"DEBUG UzSL: hands=True, buffer={len(frames)}/{BUFFER_SIZE}", flush=True)
             elif hands_visible:
                 absent_frames += 1
                 if absent_frames > HAND_DISAPPEAR_TOLERANCE:
                     hands_visible = False
                     frames.clear()
 
-            if hands_visible and len(frames) == BUFFER_SIZE:
-                prediction, confidence = await run_in_threadpool(classify, frames)
-                frames.clear()
+            now = time.monotonic()
+            if hands_visible and len(frames) == BUFFER_SIZE and now - last_inference_time >= 0.5:
+                prediction, confidence = await run_in_threadpool(classify, list(frames))
+                last_inference_time = now
+                print(f"DEBUG UzSL: prediction={prediction}, confidence={confidence}", flush=True)
 
             await socket.send_json({
                 'handsVisible': hands_visible,
