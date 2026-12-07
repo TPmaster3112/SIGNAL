@@ -75,7 +75,7 @@ const DEFAULT_MODELS: PretrainedModelConfig[] = [
       ],
       confidenceThreshold: 0.5,
     },
-    modelUrl: 'ws://127.0.0.1:8000/ws/infer',
+    modelUrl: 'wss://signal-ls4s.onrender.com/ws/infer',
     license: 'Custom (SIGNAL uchun)',
     licenseUrl: 'https://github.com/your-repo/signal',
     author: 'SIGNAL Team',
@@ -512,7 +512,9 @@ export function getModelConfig(id: string): PretrainedModelConfig | undefined {
 }
 
 export function getModelsForLanguage(languageCode: string): PretrainedModelConfig[] {
-  return modelRegistry.getModelsByLanguage(languageCode);
+  return modelRegistry
+    .getModelsByLanguage(languageCode)
+    .filter((model) => model.framework !== 'websocket');
 }
 
 export function getEnabledModels(): PretrainedModelConfig[] {
