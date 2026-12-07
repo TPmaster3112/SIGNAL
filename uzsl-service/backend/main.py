@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import hashlib
+import urllib.request
 import os
 import time
 from collections import deque
@@ -28,9 +30,40 @@ model = None
 preprocess = None
 
 
+def ensure_model():
+    if WEIGHTS.is_file():
+        return
+
+    url = os.getenv("MODEL_DOWNLOAD_URL")
+    if not url:
+        raise RuntimeError("Model missing: set MODEL_DOWNLOAD_URL")
+
+    headers = {}
+    token = os.getenv("MODEL_DOWNLOAD_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    request = urllib.request.Request(url, headers=headers)
+    WEIGHTS.parent.mkdir(parents=True, exist_ok=True)
+    temporary = WEIGHTS.with_suffix(".download")
+
+    with urllib.request.urlopen(request, timeout=180) as response:
+        temporary.write_bytes(response.read())
+
+    digest = hashlib.sha256(temporary.read_bytes()).hexdigest().upper()
+    expected = "AF1880B34F2FD06D31159C4AA3ED753031961F06A5523DA7972C7576C8E49065"
+
+    if digest != expected:
+        temporary.unlink(missing_ok=True)
+        raise RuntimeError("Model SHA-256 verification failed")
+
+    temporary.replace(WEIGHTS)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global model, preprocess
+    ensure_model()
     if not WEIGHTS.is_file():
         raise RuntimeError(f'UzSL checkpoint not found: {WEIGHTS}')
     torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
@@ -43,10 +76,10 @@ async def lifespan(_app: FastAPI):
     preprocess = None
 
 
-app = FastAPI(title='SIGNAL local UzSL inference', version='1.0.0', lifespan=lifespan)
+app = FastAPI(title='SIGNAL UzSL inference', version='1.0.0', lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv('SIGNAL_CORS_ORIGINS', 'http://localhost:5173,http://127.0.0.1:5173').split(','),
+    allow_origins=[x.strip() for x in os.getenv('SIGNAL_CORS_ORIGINS', 'https://tpmaster3112.github.io').split(',') if x.strip()],
     allow_methods=['GET'],
     allow_headers=['*'],
 )
