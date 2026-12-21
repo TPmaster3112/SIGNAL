@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { useMemo, useState } from 'react';
 import { UZSL_50_WORDS } from '../data/uzslVocabulary';
 
@@ -61,6 +62,7 @@ export default function UzSLTrainingPage() {
         <h1 className="text-4xl font-semibold text-white md:text-6xl">
           Изучение <span className="text-green-400">UzSL</span>
         </h1>
+        <Link className="inline-flex text-green-300 underline underline-offset-4" to="/uzsl-research">Эксперимент · попробовать другую модель UzSL в браузере →</Link>
         <p className="max-w-2xl text-white/55">
           Изучай 50 жестов, входящих в обученную модель узбекского
           жестового языка. Выбирай категорию и открывай карточки.

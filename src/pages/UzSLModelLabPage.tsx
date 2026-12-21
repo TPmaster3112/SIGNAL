@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { useMemo, useState } from 'react';
 import {
   INITIAL_DATASET_REGISTRY,
@@ -158,6 +159,7 @@ export function UzSLModelLabPage() {
         <h1 className="text-4xl font-semibold text-white md:text-6xl">
           Model <span className="text-green-400">Lab</span>
         </h1>
+        <Link className="inline-flex text-green-300 underline underline-offset-4" to="/uzsl-research">Эксперимент · попробовать другую модель UzSL в браузере →</Link>
         <p className="max-w-3xl text-sm text-white/60">
           Dataset reyestri, qayta ishlab chiqariladigan trening konfiguratsiyalari,
           eksperimental model reyestri va xavfsiz promoushn nazorati.

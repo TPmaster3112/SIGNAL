@@ -27,6 +27,7 @@ const PracticePage = lazy(() =>
 const DictionaryPage = lazy(() =>
   import('./pages/DictionaryPage').then((m) => ({ default: m.DictionaryPage }))
 );
+const UzSLResearchPage = lazy(() => import('./pages/UzSLResearchPage'));
 const UzSLTrainingPage = lazy(() => import('./pages/UzSLTrainingPage'));
 const UzSLDataCollectionPage = lazy(() => import('./pages/UzSLDataCollectionPage'));
 const ExpansionDashboardPage = lazy(() => import('./pages/ExpansionDashboardPage'));
@@ -66,6 +67,7 @@ function App() {
           <Route path="/sign-languages" element={<SignLanguagesPage />} />
           <Route path="/practice" element={<PracticePage />} />
           <Route path="/dictionary" element={<DictionaryPage />} />
+          <Route path="/uzsl-research" element={<UzSLResearchPage />} />
           <Route path="/learn" element={<UzSLTrainingPage />} />
           <Route path="/uzsl-data" element={<UzSLDataCollectionPage />} />
           <Route path="/expansion" element={<ExpansionDashboardPage />} />

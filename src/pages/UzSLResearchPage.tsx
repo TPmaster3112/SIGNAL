@@ -1,0 +1,242 @@
+import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import spec from '../data/uzslResearch.json';
+import { cameraService } from '../services/camera';
+import { handTrackingService } from '../services/handTracking';
+import { loadResearchModel } from '../services/research/classifier';
+import { normalizeFrame } from '../services/research/motion';
+import { validateUzslLandmarkDataset, type UzslLandmarkDataset } from '../services/uzslLandmarkDataset';
+
+type Classifier = Awaited<ReturnType<typeof loadResearchModel>>;
+type Suggestion = { id: number; word: string };
+const message = (error: unknown) => error instanceof Error ? error.message : 'Повторите попытку.';
+const normalize = (text: string) => text.toLocaleLowerCase('uz').replace(/[‘’ʻʼ`]/g, "'");
+
+export default function UzSLResearchPage() {
+  const controller = useRef<AbortController>();
+  const engine = useRef<Classifier>();
+  const capture = useRef<Float32Array[] | null>(null);
+  const lastTime = useRef(-Infinity);
+  const video = useRef<HTMLVideoElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [phase, setPhase] = useState<'idle' | 'loading' | 'ready' | 'recording' | 'running'>('idle');
+  const [camera, setCamera] = useState(false);
+  const [tracking, setTracking] = useState(false);
+  const [hands, setHands] = useState(0);
+  const [count, setCount] = useState(0);
+  const [error, setError] = useState('');
+  const [query, setQuery] = useState('');
+  const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
+  const [decision, setDecision] = useState('');
+  const [copied, setCopied] = useState(false);
+  const matches = spec.labels.filter((word) => normalize(word).includes(normalize(query.trim())));
+
+  useEffect(() => () => {
+    controller.current?.abort();
+    void engine.current?.release();
+    engine.current = undefined;
+  }, []);
+
+  useEffect(() => {
+    if (!camera) return;
+    let active = true;
+    const stop = (reason: string) => {
+      if (!active) return;
+      setError(reason);
+      setCamera(false);
+      setPhase((p) => p === 'recording' ? 'ready' : p);
+    };
+    const unsubscribe = handTrackingService.subscribe((state) => {
+      if (state.state === 'error') return stop('Не удалось запустить MediaPipe. Проверьте соединение.');
+      const frame = state.result;
+      if (!frame || !active) return;
+      setTracking(true);
+      setHands(frame.hands.length);
+      if (canvas.current && video.current) handTrackingService.drawLandmarks(canvas.current, video.current);
+      const buffer = capture.current;
+      if (!buffer || !frame.signVector || frame.timestamp - lastTime.current < 100 || buffer.length >= 300) return;
+      try {
+        buffer.push(normalizeFrame(frame.signVector));
+        lastTime.current = frame.timestamp;
+        setCount(buffer.length);
+      } catch (cause) {
+        stop(message(cause));
+      }
+    });
+    const visibility = () => {
+      if (document.hidden) stop('Камера выключена при уходе со страницы.');
+    };
+    document.addEventListener('visibilitychange', visibility);
+    void (async () => {
+      const stream = await cameraService.start();
+      if (!active) return;
+      if (!stream || !video.current) return stop('Камера недоступна. Проверьте разрешение браузера.');
+      stream.getVideoTracks()[0].addEventListener('ended', () => stop('Камера отключена.'), { once: true });
+      const player = video.current;
+      player.srcObject = stream;
+      await player.play();
+      if (!active) return;
+      const initialized = await handTrackingService.initialize();
+      if (!active) return;
+      if (!initialized || !(await handTrackingService.start(player))) stop('Не удалось запустить отслеживание.');
+    })().catch((cause) => stop(message(cause)));
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', visibility);
+      unsubscribe();
+      capture.current = null;
+      handTrackingService.stop();
+      cameraService.stop();
+      setTracking(false);
+      setHands(0);
+    };
+  }, [camera]);
+
+  async function load(file?: File) {
+    if (phase !== 'idle') return;
+    const task = new AbortController();
+    controller.current = task;
+    setPhase('loading');
+    setError('');
+    try {
+      engine.current = await loadResearchModel(task.signal, file);
+      setPhase('ready');
+    } catch (cause) {
+      if (task.signal.aborted) return;
+      task.abort();
+      setPhase('idle');
+      setError(message(cause));
+    }
+  }
+
+  function clear() {
+    setDecision('');
+    setCopied(false);
+    setSuggestions([]);
+    setError('');
+  }
+
+  function start() {
+    clear();
+    capture.current = [];
+    lastTime.current = -Infinity;
+    setCount(0);
+    setPhase('recording');
+  }
+
+  async function recognize(sequence: Float32Array[]) {
+    capture.current = null;
+    setCamera(false);
+    clear();
+    setPhase('running');
+    try {
+      if (!engine.current) throw new Error('Сначала загрузите модель.');
+      setSuggestions(await engine.current.predict(sequence));
+    } catch (cause) {
+      setError(message(cause));
+    } finally {
+      sequence.length = 0;
+      setPhase('ready');
+    }
+  }
+
+  async function fromFile(file: File) {
+    clear();
+    setPhase('running');
+    try {
+      if (file.size > 24 * 1024 * 1024) throw new Error('Файл больше 24 МБ.');
+      const dataset: UzslLandmarkDataset = JSON.parse(await file.text());
+      const problems = validateUzslLandmarkDataset(dataset);
+      if (problems.length) throw new Error(problems[0]);
+      const signs = dataset.utterances.flatMap((u) => u.segments.filter((s) => s.kind === 'sign')
+        .map((s) => u.frames.slice(s.startFrame, s.endFrame)));
+      if (signs.length !== 1) throw new Error('Выберите экспорт с одним размеченным жестом.');
+      await recognize(signs[0].map((frame) => normalizeFrame(frame.landmarks)));
+    } catch (cause) {
+      setError(message(cause));
+      setPhase('ready');
+    }
+  }
+
+  const busy = phase === 'running' || phase === 'loading';
+  return (
+    <section className="mx-auto max-w-5xl space-y-6" lang="ru">
+      <header className="space-y-3">
+        <p className="font-mono text-xs uppercase tracking-[.22em] text-green-400">UzSL · Эксперимент</p>
+        <h1 className="text-4xl font-semibold sm:text-5xl">Один жест <span className="text-green-400">за раз</span></h1>
+        <p className="max-w-2xl text-white/70">Покажите жест целиком и проверьте три подсказки. У этой модели 1 456 меток. Точность для новых участников пока неизвестна. Даже если жест незнаком, модель предложит варианты.</p>
+      </header>
+      <div className="grid gap-5 lg:grid-cols-[1.35fr_1fr]">
+        <section className="space-y-4 rounded-3xl border border-white/15 bg-black/80 p-5">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold">Локальное распознавание</h2>
+            <span className="text-sm text-green-300" role="status">{phase === 'loading' ? 'Загрузка…' : phase === 'idle' ? 'Отключено' : phase === 'running' ? 'Анализ…' : phase === 'recording' ? 'Запись' : 'Готово'}</span>
+          </div>
+          {phase === 'idle' || phase === 'loading' ? (
+            <>
+              <p className="text-sm text-white/70">По вашему запросу браузер загрузит веса с GitHub (18,4 МБ) и модуль вычислений. Камера включается отдельно. Видео и координаты остаются на устройстве.</p>
+              <button className="btn btn-accent w-full" disabled={busy} onClick={() => void load()}>Загрузить модель</button>
+              <label className="block text-sm text-white/75">Или откройте проверяемый файл sign_model.pth
+                <input className="mt-2 block w-full text-sm" type="file" accept=".pth" disabled={busy} onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  if (file) void load(file);
+                }} />
+              </label>
+            </>
+          ) : (
+            <>
+              {camera && <>
+                <div className="camera-preview">
+                  <video className="camera-video -scale-x-100" ref={video} muted autoPlay playsInline aria-label="Предпросмотр жеста" />
+                  <canvas ref={canvas} className="landmark-canvas -scale-x-100" />
+                </div>
+                <p className="text-sm text-white/75">{tracking ? 'Видно рук: ' + hands : 'Запуск камеры и MediaPipe…'}{phase === 'recording' && ' · Кадры: ' + count + '/300'}</p>
+              </>}
+              <p className="text-sm text-white/70">Держите руки и плечи в кадре. Нажмите «Начать», покажите один жест и нажмите «Завершить». Камера выключится автоматически. Отслеживание использует MediaPipe с jsDelivr.</p>
+              {!camera ? <button className="btn btn-accent w-full" disabled={busy} onClick={() => { clear(); setCamera(true); }}>Включить камеру</button> :
+                <div className="flex flex-wrap gap-3">
+                  {phase === 'recording' ?
+                    <button className="btn btn-accent" disabled={count < 8} onClick={() => void recognize(capture.current ?? [])}>Завершить</button> :
+                    <button className="btn btn-accent" disabled={!tracking || hands === 0} onClick={start}>Начать</button>}
+                  <button className="btn btn-outline" onClick={() => { setCamera(false); setPhase('ready'); }}>Выключить камеру</button>
+                </div>}
+              {!camera && <label className="block text-sm text-white/70">Или откройте локальный JSON с одним жестом из SIGNAL с разрешения участника
+                <input type="file" accept=".json" className="mt-2 block w-full" disabled={busy} onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  if (file) void fromFile(file);
+                }} />
+              </label>}
+            </>
+          )}
+          {error && <p role="alert" className="break-words text-sm text-rose-300">{error}</p>}
+        </section>
+        <section className="min-w-0 space-y-4 rounded-3xl border border-white/15 bg-white/[.04] p-5" aria-live="polite">
+          <h2 className="text-lg font-semibold">Проверьте варианты</h2>
+          {suggestions.length === 0 && !decision && <p className="text-white/60">Здесь появятся три наиболее вероятные метки. Выберите подходящую или отклоните все.</p>}
+          {suggestions.map(({ id, word }, index) => (
+            <button className="flex w-full items-center gap-4 rounded-xl border border-white/15 px-4 py-3 text-left hover:border-green-400" aria-pressed={decision === word} key={id} onClick={() => { setDecision(word); setCopied(false); }}>
+              <span className="font-mono text-sm text-green-400">0{index + 1}</span><span className="break-words">{word}</span>
+            </button>
+          ))}
+          {suggestions.length > 0 && <button className="text-sm text-white/75 underline" onClick={() => { clear(); setDecision('—'); }}>Ничего не подходит</button>}
+          {decision && <p className="text-green-300">{decision === '—' ? 'Варианты отклонены.' : 'Вы выбрали: ' + decision}</p>}
+          {decision && decision !== '—' && <button className="btn btn-outline" onClick={async () => {
+            try { await navigator.clipboard.writeText(decision); setCopied(true); }
+            catch { setError('Браузер не разрешил копирование. Выделите слово вручную.'); }
+          }}>{copied ? 'Скопировано' : 'Скопировать'}</button>}
+        </section>
+      </div>
+      <details className="rounded-2xl border border-white/15 p-5">
+        <summary className="cursor-pointer">Поиск по меткам модели</summary>
+        <input className="input mt-4 w-full" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Поиск по меткам" placeholder="Например, Rahmat" />
+        <p className="my-3 text-sm text-white/60">Найдено: {matches.length}. Совпадение текста не доказывает распознавание.</p>
+        <ul className="max-h-56 overflow-y-auto text-sm sm:columns-2">{matches.map((word) => <li key={word}>{word}</li>)}</ul>
+      </details>
+      <p className="text-sm leading-relaxed text-white/65">
+        <a className="underline" href="https://github.com/sayfullo1994sm-byte/uzbek-sign-language-ai/tree/2fec9468f37f772b16a35a81cd3cf8d8aa7d15c6">Модель Sayfullo Bo‘rixonzoda</a> · <a className="underline" href={import.meta.env.BASE_URL + 'licenses/uzsl-research-mit.txt'}>MIT</a>. Результаты не добавляются в основной словарь. <Link className="underline" to="/learn">К 50 базовым жестам</Link>
+      </p>
+    </section>
+  );
+}
