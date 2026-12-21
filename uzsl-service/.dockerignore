@@ -1,0 +1,6 @@
+# Only the runtime is needed. Never upload participants, weights or local environments.
+*
+!requirements.txt
+!backend/
+backend/*
+!backend/*.py

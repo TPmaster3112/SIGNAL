@@ -1,4 +1,4 @@
-"""Local-only inference API for the 50-class Uzbek Sign Language model."""
+"""Local or hosted inference API for Uzbek Sign Language. No frame storage."""
 
 import asyncio
 import hashlib
@@ -147,10 +147,17 @@ async def lifespan(_app: FastAPI):
     inference_semaphore = None
 
 
+DEFAULT_ORIGINS = (
+    "https://tpmaster3112.github.io,http://localhost:5173,http://127.0.0.1:5173,"
+    "http://localhost:4173,http://127.0.0.1:4173"
+)
+ALLOWED_ORIGINS = [x.strip() for x in os.getenv("SIGNAL_CORS_ORIGINS", DEFAULT_ORIGINS).split(",") if x.strip()]
+
+
 app = FastAPI(title='SIGNAL UzSL inference', version='1.0.0', lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[x.strip() for x in os.getenv('SIGNAL_CORS_ORIGINS', 'https://tpmaster3112.github.io').split(',') if x.strip()],
+    allow_origins=ALLOWED_ORIGINS,
     allow_methods=['GET'],
     allow_headers=['*'],
 )
@@ -166,6 +173,7 @@ async def health():
         'sequenceFrames': BUFFER_SIZE,
         'compute': str(device),
         'cameraFramesLeaveBrowser': False,
+        'receivesLandmarks': True,
     }
 
 
@@ -211,11 +219,24 @@ def classify(frames: list[list[float]]) -> tuple[str, float]:
 @app.websocket('/ws/infer')
 async def websocket_infer(socket: WebSocket):
     global active_connections
+    # HTTP CORS middleware does not inspect WebSocket upgrades. Non-browser
+    # clients may omit Origin, so this check is not an authentication system.
+    origin = socket.headers.get("origin")
+    if origin is not None and origin not in ALLOWED_ORIGINS:
+        await socket.close(code=1008, reason="Origin not allowed")
+        return
     if active_connections >= MAX_CONNECTIONS:
         await socket.close(code=1013, reason="Server is at connection capacity")
         return
     active_connections += 1
-    await socket.accept()
+    try:
+        await socket.accept()
+        await _stream_inference(socket)
+    finally:
+        active_connections -= 1
+
+
+async def _stream_inference(socket: WebSocket):
     frames = deque(maxlen=BUFFER_SIZE)
     absent_frames = 0
     hands_visible = False
@@ -249,13 +270,14 @@ async def websocket_infer(socket: WebSocket):
 
             # Keep inference starts bounded even if frames arrive faster than
             # the prior inference can finish. Event.set() coalesces new frames.
+            delay = 0.5 - (time.monotonic() - last_inference_start)
+            if delay > 0:
+                await asyncio.sleep(delay)
+
+            # Waiting for a connection's cadence must never starve another signer.
             semaphore = inference_semaphore or asyncio.Semaphore(1)
             async with semaphore:
-                delay = 0.5 - (time.monotonic() - last_inference_start)
-                if delay > 0:
-                    await asyncio.sleep(delay)
-                    inference_requested.clear()
-
+                inference_requested.clear()
                 if not hands_visible or len(frames) < BUFFER_SIZE:
                     continue
 
@@ -269,9 +291,9 @@ async def websocket_infer(socket: WebSocket):
                     prediction, confidence = await run_in_threadpool(classify, snapshot)
                 except asyncio.CancelledError:
                     raise
-                except Exception as exc:
+                except Exception:
                     try:
-                        await send_json({'error': f'Inference xatosi: {exc}'})
+                        await send_json({'error': 'Model ishorani hisoblay olmadi.'})
                         await socket.close(code=1011, reason='Inference failed')
                     except (RuntimeError, WebSocketDisconnect):
                         pass
@@ -284,7 +306,6 @@ async def websocket_infer(socket: WebSocket):
                 or frame_number - snapshot_frame_number >= BUFFER_SIZE
             ):
                 continue
-            print(f"DEBUG UzSL: prediction={prediction}, confidence={confidence}", flush=True)
             await send_prediction_if_current({
                 'handsVisible': hands_visible,
                 'bufferSize': len(frames),
@@ -300,20 +321,26 @@ async def websocket_infer(socket: WebSocket):
             if len(raw_message.encode("utf-8")) > MAX_MESSAGE_BYTES:
                 await socket.close(code=1009, reason="Landmark message exceeds 64 KiB")
                 return
-            payload = json.loads(raw_message)
+            try:
+                payload = json.loads(raw_message)
+            except (ValueError, RecursionError):
+                await send_json({'error': 'Yaroqsiz JSON.'})
+                continue
             if not isinstance(payload, dict):
                 await send_json({'error': 'Kadr xabari JSON obyekt bo‘lishi kerak.'})
                 continue
             vector = payload.get('landmarks')
-            both_hands = payload.get('hasBothHands') is True
+            both_hands = payload.get('hasBothHands')
+            if type(both_hands) is not bool:
+                await send_json({'error': 'hasBothHands qiymati mantiqiy bo‘lishi kerak.'})
+                continue
             if not isinstance(vector, list) or len(vector) != 1662:
                 await send_json({'error': '1662 ta MediaPipe Holistic qiymati kutilgan edi.'})
                 continue
-            try:
-                clean = np.asarray(vector, dtype=np.float32)
-            except (TypeError, ValueError):
+            if not all(type(value) in (int, float) and -3.4e38 <= value <= 3.4e38 for value in vector):
                 await send_json({'error': 'Landmark qiymatlari son bo‘lishi kerak.'})
                 continue
+            clean = np.asarray(vector, dtype=np.float32)
             if clean.shape != (1662,) or not np.isfinite(clean).all():
                 await send_json({'error': 'Landmark qiymatlarida yaroqsiz son bor.'})
                 continue
@@ -325,8 +352,6 @@ async def websocket_infer(socket: WebSocket):
                 frames.append(clean.tolist())
                 if len(frames) == BUFFER_SIZE:
                     inference_requested.set()
-                if len(frames) in (1, 8, 16, 24):
-                    print(f"DEBUG UzSL: hands=True, buffer={len(frames)}/{BUFFER_SIZE}", flush=True)
             elif hands_visible:
                 absent_frames += 1
                 if absent_frames > HAND_DISAPPEAR_TOLERANCE:
@@ -343,15 +368,12 @@ async def websocket_infer(socket: WebSocket):
             })
     except WebSocketDisconnect:
         return
-    except (json.JSONDecodeError, KeyError, TypeError) as exc:
-        try:
-            await send_json({'error': f'Kadr xabari o‘qilmadi: {exc}'})
-        except RuntimeError:
-            pass
+    except KeyError:
+        # A binary packet has no text field. No payload content in errors or logs.
+        await socket.close(code=1003, reason='Text frames required')
     finally:
         worker.cancel()
         try:
             await worker
         except asyncio.CancelledError:
             pass
-        active_connections -= 1

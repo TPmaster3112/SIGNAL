@@ -1,8 +1,9 @@
+import asyncio
 import json
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import backend.main as inference_api  # noqa: E402
@@ -55,6 +56,47 @@ class BackendHardeningTests(unittest.IsolatedAsyncioTestCase):
         await inference_api.websocket_infer(socket)
         self.assertTrue(any("error" in reply for reply in socket.replies))
         self.assertFalse(any(reply.get("bufferSize", 0) > 0 for reply in socket.replies))
+
+
+class WebsocketBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_handshake_releases_capacity(self):
+        socket = FakeWebSocket([], lambda: False)
+        with patch.object(socket, "accept", side_effect=OSError("lost peer")):
+            with self.assertRaises(OSError):
+                await inference_api.websocket_infer(socket)
+        self.assertEqual(inference_api.active_connections, 0)
+
+    async def test_browser_origin_is_checked_before_accept(self):
+        for origin, allowed in (("https://tpmaster3112.github.io", True), ("http://localhost:5173", True),
+                                ("https://outside.example", False), ("null", False)):
+            socket = FakeWebSocket([], lambda: False)
+            socket.headers = {"origin": origin}
+            await inference_api.websocket_infer(socket)
+            self.assertEqual(socket.accepted, allowed)
+            if not allowed:
+                self.assertEqual(socket.close_calls[0]["code"], 1008)
+
+    async def test_rejects_coercion_and_malformed_frames_without_changing_buffer(self):
+        def frame(value, visible=True):
+            return json.dumps({"hasBothHands": visible, "landmarks": [value] + [0]*1661})
+        invalid = [frame(True), frame("1"), frame(10**350), frame(1e45), frame(1, "true"), "{", "null"]
+        socket = FakeWebSocket([*invalid, frame(.1)], lambda: False)
+        await inference_api.websocket_infer(socket)
+        self.assertEqual(sum("error" in reply for reply in socket.replies), len(invalid))
+        self.assertEqual(socket.replies[-1].get("bufferSize"), 1)
+
+    async def test_no_prediction_or_landmark_logging(self):
+        packet = json.dumps({"hasBothHands": True, "landmarks": [0]*1662})
+        socket = FakeWebSocket([packet]*32, lambda: False, pause_after_messages=True)
+        with patch("builtins.print") as logged, patch.object(
+                inference_api, "run_in_threadpool", AsyncMock(return_value=("bahor", 0.92))):
+            task = asyncio.create_task(inference_api.websocket_infer(socket))
+            try:
+                await asyncio.wait_for(socket.prediction_sent.wait(), 4)
+            finally:
+                socket.allow_disconnect.set()
+                await task
+            logged.assert_not_called()
 
 
 if __name__ == "__main__":

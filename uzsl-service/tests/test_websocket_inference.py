@@ -13,6 +13,7 @@ import backend.main as inference_api  # noqa: E402
 
 class FakeWebSocket:
     def __init__(self, messages, inference_active, pause_after_messages=False):
+        self.headers = {}
         self.messages = iter(messages)
         self.inference_active = inference_active
         self.pause_after_messages = pause_after_messages
