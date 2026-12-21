@@ -10,7 +10,9 @@ import { useSignStore } from '../store/signStore';
 import { recognizeGesture, LandmarkSequence, DEFAULT_CONFIG } from '../services/recognition';
 import { showSuccess, showError, showInfo } from '../components/Toaster';
 import { PERSONAL_LANGUAGE_CODE, SIGN_LANGUAGES } from '../data/signLanguages';
-import { UZSL_LABELS, uzslInferenceService, type UzslModelState } from '../services/uzslInference';
+import { UZSL_LABELS, type UzslPrediction } from '../services/uzslInference';
+import { useUzslSession } from '../hooks/useUzslSession';
+import { UzslSessionControls } from '../components/UzslSessionControls';
 import {
   uzslGestureHistory,
   type UzslRecognitionMode,
@@ -49,7 +51,7 @@ export function TalkPage() {
   const [recognitionConfig, setRecognitionConfig] = useState(DEFAULT_CONFIG);
   const [trackingSnapshot, setTrackingSnapshot] = useState<HandTrackingResult | null>(null);
   const [speechSnapshot, setSpeechSnapshot] = useState(speechService.getState());
-const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
+  const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
   const [mirrorPreview, setMirrorPreview] = useState(() => {
     try {
       return localStorage.getItem('signal-camera-mirror') === 'true';
@@ -57,8 +59,7 @@ const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
       return false;
     }
   });
-  const [uzslModelState, setUzslModelState] = useState<UzslModelState>('disconnected');
-  const [uzslModelDetail, setUzslModelDetail] = useState('');
+  const [cameraActive, setCameraActive] = useState(false);
   const [recognizedGestures, setRecognizedGestures] = useState<RecognizedUzslGesture[]>(() =>
     uzslGestureHistory.getHistory()
   );
@@ -99,27 +100,21 @@ const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
     void loadSigns();
   }, [loadSigns]);
 
-  useEffect(() => {
-    const unsubscribeState = uzslInferenceService.subscribe((state, detail) => {
-      setUzslModelState(state);
-      setUzslModelDetail(detail || '');
-      if (state !== 'ready') {
-        setUzslCandidate(uzslGestureHistory.resetPending());
-      }
-    });
-    const unsubscribePrediction = uzslInferenceService.onPrediction((result) => {
-      const update = uzslGestureHistory.observe(result);
-      setUzslGestureReady(update.ready);
-      setUzslCandidate(update.candidate);
-      setUzslAwaitingRelease(update.awaitingRelease);
-      if (update.accepted) setRecognizedGestures(uzslGestureHistory.getHistory());
-    });
-    return () => {
-      unsubscribeState();
-      unsubscribePrediction();
-      uzslInferenceService.disconnect();
-    };
+  const observeUzsl = useCallback((result: UzslPrediction) => {
+    const update = uzslGestureHistory.observe(result);
+    setUzslGestureReady(update.ready);
+    setUzslCandidate(update.candidate);
+    setUzslAwaitingRelease(update.awaitingRelease);
+    if (update.accepted) setRecognizedGestures(uzslGestureHistory.getHistory());
   }, []);
+  const session = useUzslSession(observeUzsl);
+  const { state: uzslModelState, sendFrame } = session;
+  const cameraRequested = activeLanguageCode !== 'uzsl' || session.mode === 'server' ||
+    (session.mode === 'browser' && uzslModelState === 'ready');
+
+  useEffect(() => {
+    if (uzslModelState !== 'ready') setUzslCandidate(uzslGestureHistory.resetPending());
+  }, [uzslModelState]);
 
   useEffect(() => {
     uzslGestureHistory.setMode(uzslRecognitionMode);
@@ -129,63 +124,57 @@ const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
   }, [uzslRecognitionMode]);
 
   useEffect(() => {
-    if (activeLanguageCode === 'uzsl') uzslInferenceService.connect();
-    else uzslInferenceService.disconnect();
-    setRecognitionResult(null);
-    setGestureBuffer([]);
-  }, [activeLanguageCode]);
+    if (activeLanguageCode !== 'uzsl' || !trackingSnapshot?.signVector || !cameraActive) return;
+    sendFrame(trackingSnapshot.signVector, trackingSnapshot.hands.length >= 2);
+  }, [activeLanguageCode, cameraActive, trackingSnapshot, sendFrame]);
 
   useEffect(() => {
-    if (activeLanguageCode !== 'uzsl' || !trackingSnapshot) return;
-    const hasBothHands = trackingSnapshot.hands.length >= 2;
-    const vector = trackingSnapshot.signVector;
-    if (vector) uzslInferenceService.sendFrame(vector, hasBothHands);
-  }, [activeLanguageCode, trackingSnapshot]);
-
-  // Camera state
-  useEffect(() => {
+    if (!cameraRequested) return;
+    let active = true;
     const unsubscribe = cameraService.subscribe((state) => {
-      if (state.error) {
-        setCameraError(state.error);
-      }
-      if (videoRef.current) {
-        videoRef.current.srcObject = state.stream;
-      }
+      setCameraActive(state.isActive);
+      setCameraError(state.error);
+      if (videoRef.current) videoRef.current.srcObject = state.stream;
     });
-
-    cameraService.getDevices().then(setDevices);
-    cameraService.start();
-
+    void cameraService.start().then(() => cameraService.getDevices()).then((cameras) => {
+      if (active) setDevices(cameras);
+    });
     return () => {
+      active = false;
       unsubscribe();
       cameraService.stop();
+      if (videoRef.current) videoRef.current.srcObject = null;
+      setCameraActive(false);
+      setCameraError(null);
+      setShowCameraSelect(false);
+      setTrackingSnapshot(null);
     };
-  }, []);
+  }, [cameraRequested]);
 
-  // Hand tracking
   useEffect(() => {
-    if (!videoRef.current) return;
-
+    if (!cameraRequested || !cameraActive || !videoRef.current) return;
+    let active = true;
     const unsubscribe = handTrackingService.subscribe((state) => {
       setTrackingSnapshot(state.result);
       if (canvasRef.current && videoRef.current) {
         handTrackingService.drawLandmarks(canvasRef.current, videoRef.current);
       }
     });
-
-    handTrackingService.initialize().then((ready) => {
+    void handTrackingService.initialize().then((ready) => {
+      if (!active) return;
       if (!ready) {
         showError('Hand tracking could not load. Check your internet connection and refresh.');
         return;
       }
       if (videoRef.current) void handTrackingService.start(videoRef.current);
     });
-
     return () => {
+      active = false;
       unsubscribe();
       handTrackingService.stop();
+      setTrackingSnapshot(null);
     };
-  }, []);
+  }, [cameraRequested, cameraActive]);
 
   // Speech service
   useEffect(() => {
@@ -605,6 +594,7 @@ const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
                   value={activeLanguageCode}
                   onChange={(event) => {
                     const next = event.target.value;
+                    session.stop();
                     setActiveLanguageCode(next);
                     try {
                       localStorage.setItem('signal-active-sign-language', next);
@@ -693,7 +683,7 @@ const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
               className="btn btn-ghost btn-sm"
               onClick={() => setShowCameraSelect(true)}
               aria-label="Kamerani tanlash"
-              disabled={devices.length <= 1}
+              disabled={!cameraRequested || devices.length <= 1}
             >
               <svg
                 width="18"
@@ -716,8 +706,10 @@ const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
           </div>
         </div>
 
+        {activeLanguageCode === 'uzsl' && <UzslSessionControls session={session} />}
         {/* Camera Preview */}
-        <div className="relative camera-preview talk-camera-preview flex-shrink-0">
+        <div className="relative camera-preview talk-camera-preview flex-shrink-0" hidden={!cameraRequested}
+          style={cameraRequested ? undefined : { display: 'none' }}>
           <video
             ref={videoRef}
             className="camera-video"
@@ -769,7 +761,7 @@ const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
             </div>
           )}
 
-          {!cameraError && !videoRef.current?.srcObject && (
+          {!cameraError && !cameraActive && (
             <div
               className="absolute inset-0 flex items-center justify-center bg-graphite p-6 text-center"
               aria-live="polite"
@@ -831,8 +823,8 @@ const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
                     : uzslModelState === 'connecting'
                       ? 'UzSL modeli ulanmoqda…'
                       : uzslModelState === 'error'
-                        ? 'UzSL serveri ulanmagan'
-                        : 'UzSL modeli kutilyapti'}
+                        ? 'UzSL modeli ishlamayapti'
+                        : 'Usulni tanlang'}
                 </span>
               </div>
               <p className="text-caption text-white/65 flex-1 min-w-[200px]">
@@ -938,36 +930,11 @@ const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
           )}
         </div>
         {activeLanguageCode === 'uzsl' && (
-          <div className="card p-4" role="status">
-            <strong>O‘zbek imo tili · 50 ta alohida ishora</strong>
-            <p className="text-caption text-white/60 mt-1">
-              Tizim faqat ushbu lug‘atdagi yakka so‘zlarni taniydi; uzluksiz jumlani to‘liq tarjima
-              qilmaydi. Kamera tasviri brauzerda qoladi, modelga faqat qo‘l, yuz va tana nuqtalari
-              yuboriladi. Model ishlashi uchun mahalliy servis ham ochiq bo‘lishi kerak.
+          <div className="card p-4">
+            <p className="text-caption text-white/70">
+              Model alohida ishoralar uchun mo‘ljallangan. Uzluksiz gapni to‘liq tarjima qilmaydi.
+              Ikkala qo‘lni kadrda ko‘rsating. Lug‘atga kirmagan ishora ham tanish so‘zga o‘xshab ko‘rinishi mumkin.
             </p>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <span className="text-micro text-white/55 font-mono">
-                Server: http://127.0.0.1:8000
-              </span>
-              {uzslModelState !== 'ready' && (
-                <>
-                  <p className="text-caption text-white/60 mt-2 flex-1 w-full">
-                    {uzslModelDetail ||
-                      'SIGNAL papkasidagi START_UZSL_MODEL.bat faylini alohida ishga tushiring.'}
-                  </p>
-                  <button
-                    type="button"
-                    className="btn btn-outline btn-sm"
-                    onClick={() => uzslInferenceService.connect()}
-                  >
-                    Qayta ulanish
-                  </button>
-                </>
-              )}
-              {uzslModelState === 'ready' && (
-                <span className="badge badge-lime">Tayyor — ishora qiling</span>
-              )}
-            </div>
             <details className="mt-3">
               <summary className="cursor-pointer font-medium">
                 Taniladigan 50 ishorani ko‘rish

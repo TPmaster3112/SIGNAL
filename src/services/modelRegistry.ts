@@ -11,7 +11,7 @@ const DEFAULT_MODELS: PretrainedModelConfig[] = [
     framework: 'websocket',
     version: '1.0.0',
     description:
-      "MediaPipe Holistic landmarklardan 50 ta O'zbek ishorasini taniy-di. Mahalliy server (localhost:8000) orqali ishlaydi.",
+      "MediaPipe Holistic nuqtalaridan 50 ta o‘zbek ishorasini taniydi. Qurilmada yoki tanlangan serverda ishlaydi.",
     input: {
       type: 'landmarks',
       landmarkCount: 543,

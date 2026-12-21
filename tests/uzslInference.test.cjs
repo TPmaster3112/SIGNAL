@@ -4,7 +4,7 @@ const path = require('node:path');
 const test = require('node:test');
 const ts = require('typescript');
 
-function loadInferenceService(fetchImpl = async () => ({ ok: true, json: async () => ({ ready: true }) })) {
+function loadInferenceService(fetchImpl = async () => ({ ok: true, json: async () => ({ ready: true }) }), url = 'http://127.0.0.1:8000') {
   const timers = new Map();
   const intervals = new Map();
   const sockets = [];
@@ -38,13 +38,15 @@ function loadInferenceService(fetchImpl = async () => ({ ok: true, json: async (
       this.onclose?.();
     }
 
-    close() {
+    close(code) {
+      this.closeCode = code;
       this.readyState = FakeWebSocket.CLOSING;
       this.readyState = FakeWebSocket.CLOSED;
       this.onclose?.();
     }
 
-    send() {}
+    sent = [];
+    send(data) { this.sent.push(data); }
 
     deliver(data) {
       this.onmessage?.({ data: JSON.stringify(data) });
@@ -54,7 +56,7 @@ function loadInferenceService(fetchImpl = async () => ({ ok: true, json: async (
   const filename = path.join(__dirname, '..', 'src', 'services', 'uzslInference.ts');
   const source = fs.readFileSync(filename, 'utf8').replace(
     'import.meta.env',
-    "({ VITE_UZSL_API_URL: 'http://test.local' })"
+    `({ VITE_UZSL_API_URL: ${JSON.stringify(url)} })`
   );
   const compiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
@@ -147,4 +149,44 @@ test('ignores a delayed health failure from a socket replaced during language ch
 
   assert.equal(sockets[1].readyState, 1);
   assert.equal(timers.size, 0);
+});
+
+test('remote inference stays closed until the explicit session opt-in, including after disconnect', () => {
+  const { uzslInferenceService: service, sockets, timers } = loadInferenceService(undefined,'https://server.example/');
+  service.connect();
+  assert.equal(sockets.length, 0);
+  service.allowServerForSession();
+  assert.equal(sockets[0].url,'wss://server.example/ws/infer');
+  sockets[0].open();
+  service.sendFrame(Array(1662).fill(NaN),true);
+  assert.equal(sockets[0].sent.length, 0);
+  sockets[0].drop();
+  const pending = [...timers.values()][0];
+  service.disconnect();
+  pending.callback();
+  service.connect();
+  assert.equal(sockets.length, 1);
+});
+
+test('accept only https or loopback inference endpoints and reject embedded credentials', () => {
+  const { inferenceEndpoint } = loadInferenceService();
+  for (const url of ['http://outside.example','file:///path','https://x@example.net','https://example.net?key=a','a']) {
+    assert.equal(inferenceEndpoint(url), null);
+  }
+  assert.equal(inferenceEndpoint('http://localhost:8000').local, true);
+  assert.equal(inferenceEndpoint('https://localhost.example').local, false);
+});
+
+test('invalid server content is discarded using browser-valid close codes', () => {
+  for (const message of [{error:'oops'}, {prediction:'bahor',confidence:2,bufferSize:32},
+                         {prediction:'bad label',confidence:.5,bufferSize:32}, []]) {
+    const { uzslInferenceService: service, sockets } = loadInferenceService();
+    const predictions=[];
+    service.onPrediction(p=>predictions.push(p));
+    service.connect();
+    sockets[0].open();
+    sockets[0].deliver(message);
+    assert.deepEqual(predictions,[]);
+    assert.ok(sockets[0].closeCode >= 3000 && sockets[0].closeCode < 5000);
+  }
 });

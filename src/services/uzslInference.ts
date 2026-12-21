@@ -13,9 +13,27 @@ export interface UzslPrediction {
 const FRAME_INTERVAL_MS = 1000 / 30;
 const MAX_BUFFERED_BYTES = 64 * 1024;
 
-function configuredBaseUrl() {
-  const configured = import.meta.env.VITE_UZSL_API_URL?.trim();
-  return (configured || 'http://127.0.0.1:8000').replace(/\/$/, '');
+export function inferenceEndpoint(configured?: string) {
+  try {
+    const url = new URL(configured?.trim() || 'http://127.0.0.1:8000');
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if ((url.protocol !== 'https:' && !(local && url.protocol === 'http:')) ||
+        url.username || url.password || url.search || url.hash) return null;
+    return { url: url.href.replace(/\/+$/, ''), local };
+  } catch {
+    return null;
+  }
+}
+
+export const UZSL_SERVER = inferenceEndpoint(import.meta.env.VITE_UZSL_API_URL);
+
+function validResponse(value: UzslPrediction) {
+  const { prediction, confidence, handsVisible, bufferSize } = value;
+  return Number.isInteger(bufferSize) && bufferSize >= 0 && bufferSize <= 32 &&
+    (handsVisible === undefined || typeof handsVisible === 'boolean') &&
+    ((prediction === null && confidence === null) ||
+      (typeof prediction === 'string' && /^[a-z0-9_']{1,128}$/.test(prediction) &&
+       typeof confidence === 'number' && Number.isFinite(confidence) && confidence >= 0 && confidence <= 1));
 }
 
 class UzslInferenceService {
@@ -29,6 +47,7 @@ class UzslInferenceService {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private healthCheckTimer: ReturnType<typeof setInterval> | null = null;
   private baseUrl = '';
+  private remoteAllowed = false;
 
   subscribe(listener: (state: UzslModelState, detail?: string) => void) {
     this.listeners.add(listener);
@@ -96,7 +115,7 @@ class UzslInferenceService {
         if (this.socket !== checkedSocket || this.state !== 'ready') return;
         if (!healthy) {
           const detail = 'Model serveri javob bermayapti. Qayta ulanmoqda…';
-          this.disconnect();
+          this.closeTransport();
           this.setState('error', detail);
           this.scheduleReconnect();
         }
@@ -104,14 +123,25 @@ class UzslInferenceService {
     }, 10000);
   }
 
+  // Caller must obtain explicit user permission for this session before enabling a remote endpoint.
+  allowServerForSession() {
+    this.remoteAllowed = true;
+    this.connect();
+  }
+
   connect() {
+    if (!UZSL_SERVER) {
+      this.setState('error', 'Server manzili yaroqsiz. HTTPS kerak.');
+      return;
+    }
+    if (!UZSL_SERVER.local && !this.remoteAllowed) return;
     if (
       this.socket?.readyState === WebSocket.OPEN ||
       this.socket?.readyState === WebSocket.CONNECTING
     )
       return;
     if (this.socket) {
-      this.disconnect();
+      this.closeTransport();
     } else {
       // A scheduled retry has already cleared its timer and incremented the
       // attempt count; preserve that count so exponential backoff can advance.
@@ -121,37 +151,46 @@ class UzslInferenceService {
       this.lastFrameSentAt = 0;
       if (wasManuallyScheduled) this.reconnectAttempt = 0;
     }
-    this.baseUrl = configuredBaseUrl();
+    this.baseUrl = UZSL_SERVER.url;
     this.setState('connecting', `${this.baseUrl} ga ulanmoqda…`);
     const wsUrl = this.baseUrl.replace(/^http/, 'ws') + '/ws/infer';
-    const socket = new WebSocket(wsUrl);
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(wsUrl);
+    } catch {
+      this.setState('error', 'Brauzer serverga ulanishga ruxsat bermadi.');
+      return;
+    }
     this.socket = socket;
     socket.onopen = () => {
       if (this.socket !== socket) return;
       this.reconnectAttempt = 0;
-      this.setState('ready', 'Mahalliy UzSL modeli ulandi va tayyor');
+      this.setState('ready', 'UzSL serveri tayyor');
       this.startHealthCheck();
     };
     socket.onmessage = (event) => {
       if (this.socket !== socket) return;
       try {
         const message = JSON.parse(event.data) as UzslPrediction;
-        if (message.error) {
+        if (typeof message?.error === 'string' && message.error) {
           this.setState('error', message.error);
-          socket.close(1011, 'Inference server error');
+          socket.close(4011, 'Inference server error');
           return;
         }
+        if (!validResponse(message)) throw new Error('Invalid model response');
         this.predictionListeners.forEach((listener) => listener(message));
       } catch {
-        this.setState('error', 'Mahalliy modeldan o‘qib bo‘lmaydigan javob keldi');
-        socket.close(1002, 'Invalid server response');
+        this.setState('error', 'Serverdan o‘qib bo‘lmaydigan javob keldi');
+        socket.close(4002, 'Invalid server response');
       }
     };
     socket.onerror = () => {
       if (this.socket !== socket) return;
       this.setState(
         'error',
-        `Model serveriga ulanib bo‘lmadi (${this.baseUrl}). START_UZSL_MODEL.bat ni ishga tushiring va brauzerda http://127.0.0.1:8000/api/health ishlaganini tekshiring.`
+        UZSL_SERVER?.local
+          ? `Mahalliy modelni ishga tushiring va ${this.baseUrl}/api/health manzilini tekshiring.`
+          : `Serverga ulanib bo‘lmadi (${this.baseUrl}). Qayta urinib ko‘ramiz.`
       );
       socket.close();
     };
@@ -171,10 +210,11 @@ class UzslInferenceService {
   sendFrame(vector: number[], bothHands: boolean) {
     const now = performance.now();
     if (
+      (!UZSL_SERVER?.local && !this.remoteAllowed) ||
       this.socket?.readyState !== WebSocket.OPEN ||
       this.socket.bufferedAmount > MAX_BUFFERED_BYTES ||
       now - this.lastFrameSentAt < FRAME_INTERVAL_MS ||
-      vector.length !== 1662
+      vector.length !== 1662 || !vector.every(v => Number.isFinite(v) && Math.abs(v) <= 3.4e38)
     )
       return;
     try {
@@ -187,6 +227,11 @@ class UzslInferenceService {
   }
 
   disconnect() {
+    this.remoteAllowed = false;
+    this.closeTransport();
+  }
+
+  private closeTransport() {
     this.clearReconnectTimer();
     this.clearHealthCheckTimer();
     this.lastFrameSentAt = 0;

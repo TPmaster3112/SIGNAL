@@ -52,7 +52,7 @@ export function LandingPage() {
 
       <footer className="relative z-10 border-t border-white/5 py-8">
         <p className="mx-auto max-w-7xl text-center text-sm text-white/40">
-          SIGNAL — Mahalliy, shaxsiy, ochiq. Kamera ma'lumotlari qurilmangizdan chiqmaydi.
+          SIGNAL · Video qurilmada qoladi. UzSL nuqtalari serverga faqat roziligingiz bilan yuboriladi.
         </p>
       </footer>
     </div>

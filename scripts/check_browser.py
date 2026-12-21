@@ -1,0 +1,118 @@
+"""Optional Chromium check for a Pages-configured preview. No camera or live backend access.
+Run with an isolated Playwright environment and a local Vite preview. Real, pinned weights
+are fetched by the app from the upstream publishers or supplied with --weights.
+"""
+import argparse
+import json
+import re
+import shutil
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright, expect
+
+# Deterministic placeholders test data transport only. No gesture, identity or accuracy evidence.
+TRACKER = """
+window.Holistic = class {
+  setOptions() {}
+  onResults(cb) {this.notify = cb;}
+  async send({image}) {
+    const hand = Array.from({length:21}, (_,i) => ({x:.2+i/60, y:.4+i/80, z:.1}));
+    const pose = Array.from({length:33}, (_,i) => ({x:.25+i/70, y:.5, z:0, visibility:1}));
+    this.notify({image, leftHandLandmarks:hand, rightHandLandmarks:hand, poseLandmarks:pose});
+  }
+};
+"""
+MEDIA = """
+const acquire = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+window.testTracks = [];
+navigator.mediaDevices.getUserMedia = async (constraints) => {
+  const stream = await acquire(constraints);
+  window.testTracks.push(...stream.getTracks());
+  return stream;
+};
+"""
+
+
+def check(args):
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=shutil.which("chromium"), headless=True,
+            args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
+        page = browser.new_page(viewport={"width": 1200, "height": 890})
+        failures, requests, connections, packets = [], [], [], []
+        page.on("pageerror", lambda error: failures.append(str(error)))
+        page.on("request", lambda req: requests.append((req.method, req.url)))
+        page.add_init_script(MEDIA)
+        page.route("**/holistic.js", lambda route: route.fulfill(content_type="application/javascript", body=TRACKER))
+        page.route("**/api/health", lambda route: route.fulfill(json={"ready": True}))
+        if args.weights:
+            page.route("**/best_model.pth", lambda route: route.fulfill(
+                path=args.weights, headers={"Access-Control-Allow-Origin": "*"}))
+
+        def model(ws):
+            connections.append(ws.url)
+
+            def frame(packet):
+                packets.append(json.loads(packet))
+                ws.send(json.dumps({"handsVisible": True, "bufferSize": min(len(packets), 32),
+                                    "prediction": None, "confidence": None}))
+
+            ws.on_message(frame)
+
+        page.route_web_socket(re.compile(".*"), model)
+        page.goto(args.url + "#/talk", wait_until="domcontentloaded")
+        button = lambda name: page.get_by_role("button", name=name, exact=True)
+        start = button("Qurilmada tanish")
+        start.wait_for()
+        if args.report:
+            page.screenshot(path=str(args.report / "talk.png"))
+        assert not connections and not page.evaluate("window.testTracks.length")
+        assert not [url for _,url in requests if url.endswith(".pth") or "/api/health" in url]
+        start.click()
+        page.get_by_text("Model qurilmada ishlayapti.", exact=False).wait_for()
+        page.get_by_text("1 ta ishora", exact=True).wait_for()
+        assert not connections and not [item for item in requests if item[0] == "POST"]
+        print("Browser baseline produced a stable candidate without server traffic.")
+        button("To‘xtatish").click()
+        page.wait_for_function("testTracks.length && testTracks.every(t => t.readyState === 'ended')")
+        button("Serverga yuborishga roziman").click()
+        page.get_by_text("UzSL serveri tayyor", exact=True).wait_for()
+        page.wait_for_function("testTracks.length >= 2 && testTracks.some(t => t.readyState === 'live')")
+        page.wait_for_function("document.body.innerText.includes('2 ta qo‘l')")
+        button("Uzatishni to‘xtatish").click()
+        page.wait_for_function("testTracks.every(t => t.readyState === 'ended')")
+        sent = len(packets)
+        assert len(connections) == 1 and connections[0].startswith('wss://') and sent > 0
+        for row in packets:
+            assert set(row) == {"landmarks", "hasBothHands"} and len(row["landmarks"]) == 1662
+        print("Mock WebSocket received only landmarks after permission.")
+        start.wait_for()
+        page.set_viewport_size({"width":375, "height":812})
+        if args.report:
+            page.screenshot(path=str(args.report / "mobile-talk.png"))
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.locator("input[accept='.pth']").set_input_files(
+            {"name":"wrong.pth", "mimeType":"application/octet-stream", "buffer":b"bad"})
+        page.get_by_text("Неверный размер",exact=False).wait_for()
+        assert len(connections) == 1 and len(packets) == sent
+        assert page.evaluate("testTracks.every(t => t.readyState === 'ended')")
+        button("To‘xtatish").click()
+        button("Serverga yuborishga roziman").click()
+        page.get_by_text("UzSL serveri tayyor", exact=True).wait_for()
+        page.get_by_label("Imo tilini tanlang").select_option("all")
+        page.get_by_label("Imo tilini tanlang").select_option("uzsl")
+        start.wait_for()
+        assert len(connections) == 2
+        page.get_by_role("link", name=re.compile("Tajriba")).first.click()
+        button("Загрузить модель").wait_for()
+        assert len(connections) == 2 and not failures, failures
+        print("Mobile controls, failure isolation, language switch and lazy research route passed.")
+        browser.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--url", default="http://127.0.0.1:4173/SIGNAL/")
+    parser.add_argument("--weights", type=Path)
+    parser.add_argument("--report", type=Path)
+    check(parser.parse_args())
