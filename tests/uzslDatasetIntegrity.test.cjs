@@ -421,32 +421,19 @@ test('TypeScript and Python produce identical canonical manifest SHA-256 for ide
   const tsResult = integrity.buildDatasetIntegrity(input);
   assert.equal(tsResult.ok, true, tsResult.errors.join('\n'));
 
-  const pythonBin = path.join(root, '.venv', 'bin', 'python');
-  if (!fs.existsSync(pythonBin)) {
-    // Environment without the project venv: fail loudly rather than silently skipping.
-    assert.fail(`Python venv interpreter not found at ${pythonBin}`);
-  }
-  const payloadPath = path.join('/tmp/opencode', `signal-integrity-${process.pid}.json`);
-  fs.mkdirSync('/tmp/opencode', { recursive: true });
-  fs.writeFileSync(payloadPath, JSON.stringify(input), 'utf8');
+  const pythonBin = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const script = [
     'import json, sys',
     'from training.dataset_integrity import build_dataset_integrity',
-    'with open(sys.argv[1], encoding="utf-8") as fh:',
-    '    payload = json.load(fh)',
-    'result = build_dataset_integrity(payload)',
+    'result = build_dataset_integrity(json.load(sys.stdin.buffer))',
     'print(json.dumps({"ok": result["ok"], "errors": result["errors"], "sha": (result.get("manifest") or {}).get("manifestSha256")}))',
   ].join('\n');
-  const proc = spawnSync(pythonBin, ['-c', script, payloadPath], {
-    cwd: root,
-    env: { ...process.env, PYTHONPATH: path.join(root, 'uzsl-service') },
+  const proc = spawnSync(pythonBin, ['-c', script], {
+    cwd: path.join(root, 'uzsl-service'),
+    input: JSON.stringify(input),
     encoding: 'utf8',
   });
-  try {
-    fs.unlinkSync(payloadPath);
-  } catch {
-    /* ignore cleanup failure */
-  }
+  assert.ifError(proc.error);
   assert.equal(proc.status, 0, proc.stderr || proc.stdout);
   const pyResult = JSON.parse(proc.stdout.trim());
   assert.equal(pyResult.ok, true, pyResult.errors.join('\n'));

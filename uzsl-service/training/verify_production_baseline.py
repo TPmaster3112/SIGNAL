@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
@@ -44,7 +45,7 @@ def verify_baseline(repo_root: Path) -> list[str]:
     if not match:
         errors.append("Could not parse DEFAULT_SIGNS in uzsl-service/backend/config.py")
         return errors
-    backend_ids: list[str] = eval(match.group(1), {"__builtins__": {}})
+    backend_ids: list[str] = ast.literal_eval(match.group(1))
     if len(backend_ids) != EXPECTED_CLASS_COUNT:
         errors.append(f"Expected {EXPECTED_CLASS_COUNT} backend classes, found {len(backend_ids)}")
 
@@ -78,7 +79,7 @@ def verify_baseline(repo_root: Path) -> list[str]:
             re.MULTILINE,
         )
         inference_ids = [a or b or c for a, b, c in label_keys]
-        if set(inference_ids) != set(backend_ids) or len(inference_ids) != EXPECTED_CLASS_COUNT:
+        if inference_ids != backend_ids:
             errors.append("src/services/uzslInference.ts UZSL_LABELS do not match the 50 baseline IDs")
 
     # 5. Expanded lexicon never collides with baseline or claims trained
