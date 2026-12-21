@@ -7,6 +7,7 @@ identical canonical JSON hashes and accept each other's manifests.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from typing import Any
 
@@ -375,7 +376,19 @@ def compute_sample_content_hash(class_id: str, frames: list[dict[str, Any]]) -> 
 
 
 def compute_dataset_content_hash(dataset: dict[str, Any]) -> str:
-    utterances = []
+    # Stream the lexicographically sorted canonical payload. A full corpus can contain
+    # tens of millions of numbers. Retain just one converted utterance at a time.
+    digest = hashlib.sha256()
+
+    def add(value):
+        digest.update(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+    digest.update(b'{"schema":')
+    add(dataset.get("schema"))
+    digest.update(b',"schemaVersion":')
+    add(dataset.get("schemaVersion"))
+    digest.update(b',"utterances":[')
+    first = True
     for utterance in dataset.get("utterances") or []:
         if not isinstance(utterance, dict):
             continue
@@ -410,7 +423,10 @@ def compute_dataset_content_hash(dataset: dict[str, Any]) -> str:
                         segment.get("endFrame"),
                     ]
                 )
-        utterances.append(
+        if not first:
+            digest.update(b",")
+        first = False
+        add(
             {
                 "id": utterance.get("id"),
                 "participantId": utterance.get("participantId"),
@@ -419,14 +435,10 @@ def compute_dataset_content_hash(dataset: dict[str, Any]) -> str:
                 "frames": frames,
             }
         )
-    return canonical_json_hash(
-        {
-            "schema": dataset.get("schema"),
-            "schemaVersion": dataset.get("schemaVersion"),
-            "vectorSize": dataset.get("vectorSize"),
-            "utterances": utterances,
-        }
-    )
+    digest.update(b'],"vectorSize":')
+    add(dataset.get("vectorSize"))
+    digest.update(b"}")
+    return digest.hexdigest()
 
 
 def _validate_permission(permission: dict[str, Any], source_id: str) -> list[str]:
@@ -436,7 +448,7 @@ def _validate_permission(permission: dict[str, Any], source_id: str) -> list[str
             f'Permission "{permission.get("permissionId")}" does not belong to source "{source_id}"'
         )
     status = permission.get("status")
-    if status == "revoked":
+    if status == "revoked" or permission.get("revokedAt"):
         errors.append(f'Permission "{permission.get("permissionId")}" is revoked')
     elif status != "active":
         errors.append(
@@ -705,7 +717,7 @@ def build_dataset_integrity(payload: dict[str, Any]) -> dict[str, Any]:
                         f'Consent record "{candidate.get("consentRecordId")}" belongs to a different participant pseudonym'
                     )
                 status = candidate.get("status")
-                if status == "revoked":
+                if status == "revoked" or candidate.get("revokedAt"):
                     consent_errors.append(f'Consent for participant "{participant}" is revoked')
                 elif status != "granted":
                     consent_errors.append(
@@ -714,7 +726,7 @@ def build_dataset_integrity(payload: dict[str, Any]) -> dict[str, Any]:
                 if candidate.get("verified") is not True:
                     consent_errors.append(f'Consent for participant "{participant}" is unverified')
                 scope = candidate.get("scope")
-                if scope and scope != "landmark_training":
+                if scope != "landmark_training":
                     consent_errors.append(
                         f'Consent for participant "{participant}" has unsupported scope'
                     )
@@ -724,7 +736,7 @@ def build_dataset_integrity(payload: dict[str, Any]) -> dict[str, Any]:
                     for c in matching
                     if c.get("status") == "granted"
                     and c.get("verified") is True
-                    and (not c.get("scope") or c.get("scope") == "landmark_training")
+                    and c.get("scope") == "landmark_training" and not c.get("revokedAt")
                 ),
                 None,
             )
@@ -764,6 +776,10 @@ def build_dataset_integrity(payload: dict[str, Any]) -> dict[str, Any]:
         if len(frames) < 2:
             report["schemaErrors"].append(f"{prefix} must contain at least two frames")
             continue
+        if utterance.get("nominalSampleRateHz") != 10:
+            report["schemaErrors"].append(f"{prefix} must declare 10 FPS")
+        if len(frames) > 300:
+            report["schemaErrors"].append(f"{prefix} exceeds 300 frames")
         last_timestamp = -math.inf
         all_frames_structurally_valid = True
         for frame_index, frame in enumerate(frames):
@@ -784,6 +800,8 @@ def build_dataset_integrity(payload: dict[str, Any]) -> dict[str, Any]:
                     report["schemaErrors"].append(
                         f"{f_prefix}.timestampMs must be strictly increasing"
                     )
+                if timestamp_value - last_timestamp < 100:
+                    report["schemaErrors"].append(f"{f_prefix} exceeds 10 FPS")
                 last_timestamp = timestamp_value
             hand_count = frame.get("handCount")
             if not _is_int(hand_count) or not 0 <= hand_count <= 2:

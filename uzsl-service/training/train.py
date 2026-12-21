@@ -14,7 +14,9 @@ from torch.utils.data import DataLoader, TensorDataset
 from backend.config import CHANNELS, DEFAULT_SIGNS, MAX_LEN, MODEL_DIM
 from backend.model import SignLanguageModel
 from backend.preprocess import Preprocess
-from .data import extract_examples, load_json, split_by_participant, validate_inputs
+from .data import extract_examples
+from .intake import add_evidence_arguments, checked_inputs, save_private
+from .evidence import digest, infer_batched, rejection_report, seal_bundle
 
 
 def metrics_for(y_true, y_pred, class_count):
@@ -47,15 +49,13 @@ def main():
     parser.add_argument("--learning-rate", type=float, default=0.0005)
     parser.add_argument("--patience", type=int, default=12)
     parser.add_argument("--seed", type=int, default=1729)
+    add_evidence_arguments(parser)
     args = parser.parse_args()
-    if args.epochs < 1 or args.batch_size < 1 or args.patience < 1 or args.learning_rate <= 0:
+    if args.epochs < 1 or args.batch_size < 1 or args.patience < 1 or not np.isfinite(args.learning_rate) or args.learning_rate <= 0:
         parser.error("epochs, batch-size, and patience must be positive; learning-rate must be positive")
 
-    dataset = load_json(args.dataset)
-    manifest = load_json(args.class_manifest)
-    errors = validate_inputs(dataset, manifest)
-    if errors:
-        raise SystemExit("Invalid training data:\n- " + "\n- ".join(errors))
+    prepared = checked_inputs(args)
+    manifest = prepared.model_classes
 
     seed = args.seed
     random.seed(seed)
@@ -65,8 +65,9 @@ def main():
     torch.set_num_threads(max(1, min(4, torch.get_num_threads())))
 
     labels = [item["id"] for item in manifest["classes"]]
-    split, participants = split_by_participant(dataset["utterances"], seed)
-    examples = {name: extract_examples(records, labels, MAX_LEN) for name, records in split.items()}
+    participants = prepared.participants
+    examples = {name: extract_examples(prepared.examples_for(name), labels, MAX_LEN)
+                for name in ("train", "validation", "test")}
     train_x_raw, train_y, _ = examples["train"]
     validation_x_raw, validation_y, _ = examples["validation"]
     test_x_raw, test_y, _ = examples["test"]
@@ -85,6 +86,8 @@ def main():
     train_x = features(train_x_raw)
     validation_x = features(validation_x_raw)
     test_x = features(test_x_raw)
+    if not all(torch.isfinite(batch).all() for batch in (train_x, validation_x, test_x)):
+        raise ValueError("Non-finite features after preprocessing")
     train_set = TensorDataset(train_x, torch.from_numpy(train_y))
     generator = torch.Generator().manual_seed(seed)
     loader = DataLoader(train_set, batch_size=args.batch_size, shuffle=True, generator=generator, num_workers=0)
@@ -104,13 +107,15 @@ def main():
             optimizer.zero_grad(set_to_none=True)
             logits = model(inputs, mask)
             loss = criterion(logits, targets)
+            if not torch.isfinite(loss):
+                raise ValueError("Non-finite training loss")
             loss.backward()
             optimizer.step()
             total_loss += float(loss.item()) * len(targets)
 
         model.eval()
         with torch.inference_mode():
-            validation_logits = model(validation_x, torch.ones(len(validation_x), MAX_LEN, dtype=torch.bool))
+            validation_logits = infer_batched(model, validation_x)
             validation_predictions = validation_logits.argmax(dim=1).numpy()
         result = metrics_for(validation_y, validation_predictions, len(labels))
         epoch_result = {"epoch": epoch + 1, "trainLoss": total_loss / len(train_set), "validationAccuracy": result["accuracy"]}
@@ -128,13 +133,18 @@ def main():
     model.load_state_dict(best_state)
     model.eval()
     with torch.inference_mode():
-        test_logits = model(test_x, torch.ones(len(test_x), MAX_LEN, dtype=torch.bool))
+        test_logits = infer_batched(model, test_x)
         test_predictions = test_logits.argmax(dim=1).numpy()
         test_probabilities = torch.softmax(test_logits, dim=1)
     test_metrics = metrics_for(test_y, test_predictions, len(labels))
+    unknown_logits = None
+    if prepared.unknown_labels:
+        unknown_x, _, _ = extract_examples(prepared.examples_for("test", unknown=True), prepared.unknown_labels)
+        unknown_logits = infer_batched(model, features(unknown_x))
+    open_set = rejection_report(test_logits, unknown_logits)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     output = args.output_root / f"uzsl-{timestamp}"
-    output.mkdir(parents=True, exist_ok=False)
+    output.mkdir(mode=0o700, parents=True, exist_ok=False)
     checkpoint = output / "best_model.pth"
     torch.save(model.state_dict(), checkpoint)
     compatibility_model = SignLanguageModel(MAX_LEN, CHANNELS, len(labels), MODEL_DIM).cpu().eval()
@@ -145,7 +155,13 @@ def main():
         raise RuntimeError(f"Checkpoint output shape mismatch: {compatibility_shape}")
 
     (output / "classes.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    save_private(output / "integrity.json", prepared.integrity)
     config = {
+        "integrityManifestSha256": prepared.integrity["manifestSha256"],
+        "datasetVersion": prepared.integrity["datasetVersion"],
+        "evaluationOnlyLabels": prepared.unknown_labels,
+        "torchVersion": str(torch.__version__), "numpyVersion": np.__version__,
+        "approvalStatus": "experimental", "autoDeploy": False,
         "modelVersion": "expanded" if len(labels) > len(DEFAULT_SIGNS) else "experimental",
         "seed": seed, "maxEpochs": args.epochs, "completedEpochs": len(history),
         "patience": args.patience, "batchSize": args.batch_size,
@@ -153,10 +169,12 @@ def main():
         "rawVectorSize": 1662, "preprocessedChannels": CHANNELS, "modelDim": MODEL_DIM,
         "labels": labels, "participantSplit": participants,
         "preprocessing": "backend.preprocess.Preprocess from this checkout",
-        "checkpointSHA256": __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest(),
+        "checkpointSHA256": digest(checkpoint),
     }
     (output / "config.json").write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     metrics = {
+        "openSet": open_set,
+        "splitType": "held_out_test", "participantSeparated": True,
         "validationAccuracyAtBestEpoch": best_validation_accuracy,
         "testAccuracy": test_metrics["accuracy"],
         "testMacroF1": test_metrics["macroF1"],
@@ -176,6 +194,7 @@ def main():
         "backendClassOrderMustBeUpdatedToMatchClassesJson": True,
         "checkpointNotPromoted": True,
     }, indent=2) + "\n", encoding="utf-8")
+    seal_bundle(output, len(labels))
     print(f"Saved experimental model bundle: {output}")
     print(f"Validation accuracy (best epoch): {best_validation_accuracy:.4f}; test accuracy: {test_metrics['accuracy']:.4f}")
     print("Review model quality and class order before manually promoting; backend production config was not changed.")

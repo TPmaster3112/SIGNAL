@@ -1,77 +1,77 @@
-"""Validate a consented landmark export against a human-reviewed class manifest."""
-
+"""Inspect one browser export or a directory of exports before offline UzSL training."""
 import argparse
-import json
 from pathlib import Path
 
 from .data import load_json, validate_inputs
-from .dataset_integrity import (
-    build_dataset_integrity,
-    verify_dataset_integrity_manifest,
-)
-
-
-def _load_json(path: Path):
-    with path.open(encoding="utf-8") as source:
-        return json.load(source)
+from .dataset_integrity import build_dataset_integrity, verify_dataset_integrity_manifest
+from .intake import (authorize, match_manifest, coverage, identity_for, read_exports,
+                     review_template, save_private)
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dataset", type=Path)
     parser.add_argument("class_manifest", type=Path)
-    parser.add_argument("--integrity-manifest", type=Path, default=None)
-    parser.add_argument("--authorization", type=Path, default=None)
-    parser.add_argument("--identity-manifest", type=Path, default=None)
-    parser.add_argument("--dataset-id", default="uzsl-cli-validation")
-    parser.add_argument("--dataset-version", default="0.0.0")
+    parser.add_argument("--seed", type=int, default=1729)
+    parser.add_argument("--authorization", type=Path)
+    parser.add_argument("--identity-manifest", type=Path)
+    parser.add_argument("--coverage", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--review-template", type=Path)
+    mode.add_argument("--write-integrity", type=Path)
+    mode.add_argument("--integrity-manifest", type=Path)
     args = parser.parse_args()
-    dataset = load_json(args.dataset)
-    manifest = load_json(args.class_manifest)
-    errors = validate_inputs(dataset, manifest)
-
-    if args.integrity_manifest is not None:
-        integrity_manifest = _load_json(args.integrity_manifest)
-        errors.extend(verify_dataset_integrity_manifest(integrity_manifest))
-        if args.authorization is not None or args.identity_manifest is not None:
-            # Strictly re-derive the manifest from the dataset and compare.
-            authorization = (
-                _load_json(args.authorization)
-                if args.authorization is not None
-                else {"sources": [], "permissions": [], "consents": []}
-            )
-            identity_manifest = (
-                _load_json(args.identity_manifest)
-                if args.identity_manifest is not None
-                else integrity_manifest.get("classManifest")
-            )
-            result = build_dataset_integrity(
-                {
-                    "schema": "signal.uzsl.dataset-integrity-input",
-                    "schemaVersion": 1,
-                    "datasetId": integrity_manifest.get("datasetId", args.dataset_id),
-                    "datasetVersion": integrity_manifest.get("datasetVersion", args.dataset_version),
-                    "dataset": dataset,
-                    "classManifest": identity_manifest,
-                    "authorization": authorization,
-                    "synthetic": integrity_manifest.get("synthetic", False),
-                }
-            )
-            if not result["ok"]:
-                errors.extend(result["errors"])
-            elif result["manifest"]["manifestSha256"] != integrity_manifest.get("manifestSha256"):
-                errors.append("Supplied integrity manifest does not match the dataset content")
-
-    if errors:
-        print("Dataset validation failed:")
-        for error in errors:
-            print(f"- {error}")
-        raise SystemExit(1)
-    utterances = dataset["utterances"]
-    segment_count = sum(len(item["segments"]) for item in utterances)
-    print(f"Valid: {len(utterances)} utterances, {segment_count} labelled segments, "
-          f"{len({item['participantId'] for item in utterances})} participants, "
-          f"{len(manifest['classes'])} reviewed classes")
+    if bool(args.authorization) != bool(args.write_integrity or args.integrity_manifest):
+        parser.error("Use --authorization with either --write-integrity or --integrity-manifest")
+    try:
+        classes = load_json(args.class_manifest)
+        if args.identity_manifest and load_json(args.identity_manifest) != identity_for(classes):
+            parser.error("Identity manifest differs from the reviewed class manifest")
+        dataset = read_exports(args.dataset, classes)
+        if args.coverage:
+            save_private(args.coverage, coverage(dataset, classes, args.seed))
+        if args.review_template:
+            identity_for(classes)
+            save_private(args.review_template, review_template(dataset, classes))
+            print("Pending local review template only. No training authorized.")
+            return
+        if not args.authorization:
+            errors = validate_inputs(dataset, classes)
+            if errors:
+                parser.error("; ".join(errors[:8]))
+            print("Structure checked only. No authorization or training eligibility established.")
+            return
+        review = load_json(args.authorization)
+        expected = load_json(args.integrity_manifest) if args.integrity_manifest else None
+        if isinstance(expected, dict) and expected.get("synthetic") is True:
+            # Keep offline fixture validation available. Training has no synthetic path.
+            errors = verify_dataset_integrity_manifest(expected)
+            errors.extend(validate_inputs(dataset, classes))
+            if not errors:
+                built = build_dataset_integrity({
+                    "schema": "signal.uzsl.dataset-integrity-input", "schemaVersion": 1,
+                    "datasetId": expected["datasetId"], "datasetVersion": expected["datasetVersion"],
+                    "dataset": dataset, "classManifest": expected["classManifest"],
+                    "authorization": review, "synthetic": True,
+                })
+                errors.extend(built["errors"])
+                if built.get("manifest") != expected:
+                    errors.append("Synthetic fixture content mismatch")
+            if errors:
+                print("Dataset validation failed:", *errors, sep="\n")
+                raise SystemExit(1)
+            print("Valid: synthetic fixture only. Not authorized for training.")
+            return
+        prepared = authorize(dataset, classes, review, args.seed)
+        if args.write_integrity:
+            save_private(args.write_integrity, prepared.integrity)
+        else:
+            match_manifest(prepared, expected)
+        print(f"Verified {prepared.integrity['sampleCount']} segments across "
+              f"{prepared.integrity['participantCount']} participants. "
+              f"Manifest SHA-256: {prepared.integrity['manifestSha256']}")
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
 
 
 if __name__ == "__main__":

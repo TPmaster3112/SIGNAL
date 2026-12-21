@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
+import { readAndValidateJsonFile } from '../services/uzslJsonIo';
 import { cameraService } from '../services/camera';
 import { handTrackingService, type HandTrackingResult } from '../services/handTracking';
 import { UZSL_50_WORDS } from '../data/uzslVocabulary';
 import {
   buildUzslLandmarkDataset,
   validateUzslLandmarkDataset,
+  validateUzslClassManifest,
+  type UzslClassManifest,
   type UzslAnnotatedSegment,
   type UzslLandmarkFrame,
   type UzslLandmarkUtterance,
@@ -14,7 +17,7 @@ const SAMPLE_INTERVAL_MS = 100;
 const MAX_FRAMES_PER_UTTERANCE = 300;
 const MAX_DRAFT_FRAMES_PER_TAB = 600;
 const BASE_CLASSES = UZSL_50_WORDS.map(({ id, uzbek }) => ({ id, gloss: uzbek }));
-const BASE_CLASS_IDS = new Set(BASE_CLASSES.map(({ id }) => id));
+const BASE_CLASS_IDS = BASE_CLASSES.map(({ id }) => id);
 
 export default function UzSLDataCollectionPage() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -36,7 +39,8 @@ export default function UzSLDataCollectionPage() {
   const [segments, setSegments] = useState<UzslAnnotatedSegment[]>([]);
   const [drafts, setDrafts] = useState<UzslLandmarkUtterance[]>([]);
   const [classOptions, setClassOptions] = useState(BASE_CLASSES);
-  const [classManifest, setClassManifest] = useState<Record<string, unknown> | null>(null);
+  const [classManifest, setClassManifest] = useState<UzslClassManifest | null>(null);
+  const [readingManifest, setReadingManifest] = useState(false);
   const [previewDraftId, setPreviewDraftId] = useState<string | null>(null);
   const [previewFrameIndex, setPreviewFrameIndex] = useState(0);
   const [isPlayingPreview, setIsPlayingPreview] = useState(false);
@@ -47,33 +51,16 @@ export default function UzSLDataCollectionPage() {
     : 0;
 
   const loadClassManifest = async (file?: File) => {
-    if (!file) return;
+    if (!file || drafts.length || isRecording || readingManifest) return;
+    setReadingManifest(true);
     try {
-      const manifest = JSON.parse(await file.text()) as Record<string, unknown>;
-      const classes = manifest.classes;
-      if (manifest.schema !== 'signal.uzsl.class-manifest' || manifest.schemaVersion !== 1 ||
-          manifest.language !== 'uzsl' || typeof manifest.reviewedBy !== 'string' ||
-          !manifest.reviewedBy.trim() || !Array.isArray(classes) || classes.length === 0) {
-        throw new Error('Нужен проверенный UzSL class manifest schema v1 с reviewer ID.');
-      }
-      const parsed = classes.map((item) => {
-        if (!item || typeof item !== 'object') throw new Error('Некорректная запись класса в manifest.');
-        const entry = item as Record<string, unknown>;
-        if (typeof entry.id !== 'string' || !entry.id.trim() || typeof entry.gloss !== 'string' ||
-            !entry.gloss.trim() || typeof entry.reviewedBy !== 'string' || !entry.reviewedBy.trim()) {
-          throw new Error('Для каждого класса нужны ID, gloss и reviewer ID.');
-        }
-        if (!BASE_CLASS_IDS.has(entry.id) &&
-            (entry.reviewStatus !== 'approved' || typeof entry.description !== 'string' || !entry.description.trim())) {
-          throw new Error(`Новый класс ${entry.id} должен иметь approved статус и описание жеста.`);
-        }
-        return { id: entry.id, gloss: entry.gloss };
-      });
-      if (new Set(parsed.map(({ id }) => id)).size !== parsed.length) throw new Error('ID классов должны быть уникальными.');
-      if (parsed.length > BASE_CLASSES.length &&
-          !BASE_CLASSES.every(({ id }, index) => parsed[index]?.id === id)) {
-        throw new Error('Расширенный manifest должен начинаться с исходных 50 class ID в прежнем порядке.');
-      }
+      const result = await readAndValidateJsonFile<UzslClassManifest>(file,
+        (value) => validateUzslClassManifest(value, BASE_CLASS_IDS));
+      if (!result.ok || !result.data) throw new Error(result.errors.join(' '));
+      const manifest = result.data;
+      const parsed = manifest.classes.map(({ id, gloss, evaluationOnly }) => ({
+        id, gloss: evaluationOnly ? gloss + ' · только тест' : gloss,
+      }));
       setClassOptions(parsed);
       setClassManifest(manifest);
       setCurrentGloss(parsed[0].id);
@@ -81,12 +68,14 @@ export default function UzSLDataCollectionPage() {
       setError('');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Не удалось прочитать class manifest.');
+    } finally {
+      setReadingManifest(false);
       if (manifestInputRef.current) manifestInputRef.current.value = '';
     }
   };
 
   useEffect(() => {
-    if (!consentConfirmed) return;
+    if (!consentConfirmed) { setTracking(null); return; }
 
     let active = true;
     const unsubscribeCamera = cameraService.subscribe((camera) => {
@@ -210,13 +199,13 @@ export default function UzSLDataCollectionPage() {
     setError('');
     if (!consentConfirmed) return setError('Avval ishtirokchining aniq roziligini tasdiqlang.');
     if (!participantId.trim() || !sessionId.trim()) return setError('Ishtirokchi va sessiya ID sini kiriting.');
-    if (!/^[A-Za-z0-9_-]{3,40}$/.test(participantId.trim())) return setError('ID участника должен быть псевдонимным кодом 3–40 символов: буквы, цифры, _ или -. Не вводите имя или контакты.');
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{2,39}$/.test(participantId.trim())) return setError('ID участника должен быть псевдонимным кодом 3–40 символов: буквы, цифры, _ или -. Не вводите имя или контакты.');
     if (!/^[A-Za-z0-9_-]{3,60}$/.test(sessionId.trim())) return setError('ID сессии должен содержать только буквы, цифры, _ или -.');
     if (currentSegmentKind === 'sign' && !currentGloss.trim()) return setError('Avval birinchi ishora glossini kiriting.');
     if (!tracking) return setError('Kamera kuzatuvi hali tayyor emas.');
     const storedFrames = drafts.reduce((sum, draft) => sum + draft.frames.length, 0);
     const maxFrames = Math.min(MAX_FRAMES_PER_UTTERANCE, MAX_DRAFT_FRAMES_PER_TAB - storedFrames);
-    if (maxFrames < 2) return setError('Xotira chegarasiga yetdi. Eksport qiling yoki o‘chirish orqali joy bo‘shating.');
+    if (maxFrames < (currentSegmentKind === 'sign' ? 8 : 2)) return setError('Xotira chegarasiga yetdi. Eksport qiling yoki o‘chirish orqali joy bo‘shating.');
     const now = performance.now();
     captureRef.current = { startedAt: now, lastSampleAt: now - SAMPLE_INTERVAL_MS, maxFrames, limitReported: false, frames: [] };
     setSegments([]);
@@ -234,6 +223,15 @@ export default function UzSLDataCollectionPage() {
     const startFrame = segments.length ? segments[segments.length - 1].endFrame : 0;
     const endFrame = capture.frames.length;
     if (endFrame - startFrame < 2) return setError('Chegarani belgilashdan oldin kamida ikki yangi kadr kuting.');
+    if (capture.maxFrames - endFrame < (nextSegmentKind === 'sign' ? 8 : 2)) {
+      return setError('Недостаточно места для следующего сегмента. Завершите запись.');
+    }
+    if (currentSegmentKind === 'sign') {
+      const visible = capture.frames.slice(startFrame).filter((frame) => frame.handCount > 0).length;
+      if (visible < 8 || visible / (endFrame - startFrame) < 0.75) {
+        return setError('Для знака нужно минимум 8 кадров с руками и видимость не ниже 75%.');
+      }
+    }
     setSegments((previous) => [...previous, { kind: currentSegmentKind, gloss: currentSegmentKind === 'sign' ? gloss : '', startFrame, endFrame }]);
     setCurrentSegmentKind(nextSegmentKind);
     setCurrentGloss(nextSegmentKind === 'sign' ? upcomingGloss : '');
@@ -258,8 +256,9 @@ export default function UzSLDataCollectionPage() {
       if (segment.kind !== 'sign') continue;
       const signedFrames = capture.frames.slice(segment.startFrame, segment.endFrame);
       if (signedFrames.length < 8) return setError('Каждый сегмент знака должен содержать минимум 8 кадров (около 0,8 секунды). Продолжите запись и отметьте границу позднее.');
-      if (signedFrames.filter((frame) => frame.handCount > 0).length / signedFrames.length < 0.75) {
-        return setError('Качество записи: в сегменте знака руки должны обнаруживаться минимум в 75% кадров. Проверьте кадрирование и запишите повторение заново.');
+      const visible = signedFrames.filter((frame) => frame.handCount > 0).length;
+      if (visible < 8 || visible / signedFrames.length < 0.75) {
+        return setError('Качество записи: в сегменте знака руки должны быть видны минимум на 8 кадрах и не менее чем на 75% кадров. Проверьте кадрирование и запишите повторение заново.');
       }
     }
     const recording: UzslLandmarkUtterance = {
@@ -306,7 +305,7 @@ export default function UzSLDataCollectionPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `signal-uzsl-landmarks-${new Date().toISOString().slice(0, 10)}.json`;
+    link.download = `signal-uzsl-landmarks-${crypto.randomUUID()}.json`;
     link.click();
     URL.revokeObjectURL(url);
     setError('');
@@ -348,17 +347,17 @@ export default function UzSLDataCollectionPage() {
         <div className="space-y-4 rounded-2xl border border-white/10 bg-white/[0.035] p-4 sm:p-5">
           <label className="block space-y-1 text-sm text-white/75">
             Псевдонимный ID участника
-            <input className="input w-full" value={participantId} onChange={(event) => { setParticipantId(event.target.value); setConsentConfirmed(false); }} placeholder="например, signer-001 — не имя" disabled={isRecording} />
+            <input className="input w-full" value={participantId} onChange={(event) => { setParticipantId(event.target.value); setConsentConfirmed(false); }} placeholder="например, signer-001 — не имя" disabled={isRecording || drafts.length > 0} />
           </label>
           <div className="space-y-2 rounded-lg border border-white/10 p-3">
             <p className="text-sm text-white/75">Словарь для сбора: {classOptions.length} классов</p>
-            <button type="button" className="btn btn-outline btn-sm" onClick={() => manifestInputRef.current?.click()} disabled={isRecording}>Загрузить проверенный class manifest</button>
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => manifestInputRef.current?.click()} disabled={isRecording || readingManifest || drafts.length > 0}>Загрузить проверенный class manifest</button>
             <input ref={manifestInputRef} type="file" accept="application/json,.json" className="hidden" onChange={(event) => void loadClassManifest(event.target.files?.[0])} />
             <p className="text-xs text-white/45">Без manifest доступны исходные 50 ID. Новые классы попадут в список только из manifest с подтверждённым reviewer и описанием. В записи сохраняются только псевдонимные коды, не имя, контакты или видео.</p>
           </div>
           <label className="block space-y-1 text-sm text-white/75">
             ID сессии
-            <input className="input w-full" value={sessionId} onChange={(event) => setSessionId(event.target.value)} disabled={isRecording} />
+            <input className="input w-full" value={sessionId} onChange={(event) => { setSessionId(event.target.value); setConsentConfirmed(false); }} disabled={isRecording} />
           </label>
           {!isRecording ? (
             <>
@@ -410,10 +409,10 @@ export default function UzSLDataCollectionPage() {
             Участник дал явное информированное согласие на локальную запись landmarks для исследования и возможного обучения.
           </label>
           <p className="text-xs leading-relaxed text-white/45">
-            Храните здесь только код участника. Экспортируйте файл локально и не публикуйте записи без отдельного разрешения на распространение.
+            Координаты лица, тела и рук чувствительны. Согласие на запись само по себе не разрешает обучение. После экспорта удалите черновики перед сменой участника. Экспортируйте файл локально и не публикуйте записи без отдельного разрешения на распространение.
           </p>
           {!isRecording ? (
-            <button type="button" className="btn btn-accent w-full" onClick={startRecording} disabled={!consentConfirmed || !tracking}>Начать запись последовательности</button>
+            <button type="button" className="btn btn-accent w-full" onClick={startRecording} disabled={!consentConfirmed || !tracking || readingManifest}>Начать запись последовательности</button>
           ) : (
             <div className="space-y-3">
               <p className="text-sm text-green-200" aria-live="polite">Запись активна · {frameCount} кадров · {segments.length} границ размечено</p>

@@ -22,7 +22,7 @@ function fixture() {
   const frames = Array.from({ length: 16 }, (_, index) => ({
     timestampMs: index * 100,
     handCount: 2,
-    landmarks: Array(1662).fill(index / 10),
+    landmarks: Array(1662).fill((index + 1) / 10),
   }));
   return buildUzslLandmarkDataset([{
     id: 'utterance-1', createdAt: '2026-01-01T00:00:00.000Z', language: 'uzsl',
@@ -137,4 +137,32 @@ test('generates dataset readiness report with expected samples, class balance, a
   assert.equal(readiness.landmarkShapeValidation.allFramesValidShape, true);
   assert.equal(readiness.provenanceValidation.allConsented, true);
   assert.deepEqual(readiness.classBalance.underrepresentedClasses, ['bahor', 'metro']);
+});
+
+test('browser rejects captures that cannot pass offline validation', () => {
+  const row = fixture().utterances[0];
+  for (const change of [{nominalSampleRateHz: 20}, {sessionId: 'name@email'}, {source: 'unknown'}]) {
+    assert.ok(validateUzslLandmarkDataset(buildUzslLandmarkDataset([{...row,...change}])).length);
+  }
+  const data = fixture();
+  data.utterances[0].frames[1].timestampMs = 70;
+  data.utterances[0].frames[3].landmarks.fill(0);
+  const errors = validateUzslLandmarkDataset(data).join(' ');
+  assert.match(errors,/10 FPS/);
+  assert.match(errors,/handCount conflicts/);
+  const many = Array.from({length: 38}, (_, i) => ({...row,id: String(i)}));
+  assert.match(validateUzslLandmarkDataset(buildUzslLandmarkDataset(many)).join(' '),/600/);
+  assert.match(validateUzslLandmarkDataset(buildUzslLandmarkDataset([{...row,frames:Array(301).fill(row.frames[0])}])).join(' '),/300 frames/);
+});
+
+test('reviewed collection requires the full prefix, valid index and reviewer fields', () => {
+  const original = require('../uzsl-service/training/baseline_manifest.v1.json');
+  const ids = original.classes.map(c=>c.id);
+  const check = (classes) => validateUzslClassManifest({...original,classes},ids);
+  assert.ok(check(original.classes.slice(0,49)).length);
+  for (const change of [{reviewedBy:42},{outputIndex:2},{reviewStatus:'rejected'},{evaluationOnly:true}]) {
+    assert.ok(check([{...original.classes[0],...change},...original.classes.slice(1)]).length);
+  }
+  assert.equal(generateUzslDatasetReadinessReport(fixture(),undefined,
+    {minParticipants:1,minSamplesPerClass:1}).isReadyForTraining,false);
 });

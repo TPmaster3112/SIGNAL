@@ -1,7 +1,6 @@
 """Compare fixed and duration-adaptive sampling on a participant-held-out test set."""
 
 import argparse
-import json
 from pathlib import Path
 
 import numpy as np
@@ -10,7 +9,9 @@ import torch
 from backend.config import CHANNELS, MAX_LEN, MODEL_DIM
 from backend.model import SignLanguageModel
 from backend.preprocess import Preprocess
-from .data import load_json, split_by_participant, validate_inputs
+from .intake import add_evidence_arguments, checked_inputs, save_private
+from .evidence import digest, verify_candidate, verify_reference
+from .registry_validators import BASELINE_CHECKPOINT_SHA256
 from .train import metrics_for
 
 
@@ -31,14 +32,16 @@ def main():
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--seed", type=int, default=1729)
+    add_evidence_arguments(parser)
     args = parser.parse_args()
-    dataset, manifest = load_json(args.dataset), load_json(args.class_manifest)
-    errors = validate_inputs(dataset, manifest)
-    if errors:
-        raise SystemExit("Invalid evaluation data:\n- " + "\n- ".join(errors))
-    labels = [item["id"] for item in manifest["classes"]]
-    split, participant_split = split_by_participant(dataset["utterances"], args.seed)
-    test_records = split["test"]
+    prepared = checked_inputs(args)
+    labels = [item["id"] for item in prepared.model_classes["classes"]]
+    if digest(args.checkpoint) == BASELINE_CHECKPOINT_SHA256:
+        verify_reference(args.checkpoint, labels)
+    else:
+        verify_candidate(args.checkpoint, prepared)
+    participant_split = prepared.participants
+    test_records = prepared.examples_for("test")
     examples = []
     for utterance in test_records:
         source_frames = np.asarray([frame["landmarks"] for frame in utterance["frames"]], dtype=np.float32)
@@ -80,15 +83,14 @@ def main():
             "confusionMatrix": result["confusion"].tolist(),
         }
     report = {
-        "checkpoint": str(args.checkpoint), "classOrder": labels,
+        "checkpointSha256": digest(args.checkpoint), "integrityManifestSha256": prepared.integrity["manifestSha256"], "classOrder": labels,
         "sequenceLengthStrategies": all_metrics,
         "testParticipants": participant_split["test"],
         "testSequences": len(examples),
         "adaptiveLengthRule": "clip(round(segment duration in 100 ms samples) + 1, 16, 48)",
         "note": "Experimental comparison only; promote a strategy only after adequate participant-held-out data and review.",
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    save_private(args.output, report)
     print(f"Wrote length comparison: {args.output}")
 
 

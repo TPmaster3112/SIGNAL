@@ -222,7 +222,10 @@ test('V5 offline worker flow validates synthetic checkpoint artifact, held-out e
     candidateModel: synthModel,
   });
 
-  assert.equal(res.overallStatus, 'completed_offline');
-  assert.equal(res.didTrainRealWeights, true);
+  assert.equal(res.overallStatus, 'blocked');
+  assert.equal(res.didTrainRealWeights, false);
+  assert.equal(res.experiment.didTrainRealWeights, false);
+  assert.match(res.experiment.validationErrors.join(' '), /cannot be verified/);
+  assert.equal(res.stages.find(s => s.stage === 'model_registry_integration').outputs.registered, false);
   assert.equal(res.experiment.stageStatuses.model_registry_integration, 'passed');
 });

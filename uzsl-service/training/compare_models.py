@@ -1,8 +1,6 @@
 """Compare the legacy and expanded UzSL checkpoints on one signer-held-out test split."""
 
 import argparse
-import hashlib
-import json
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +9,9 @@ import torch
 from backend.config import CHANNELS, DEFAULT_SIGNS, MAX_LEN, MODEL_DIM
 from backend.model import SignLanguageModel
 from backend.preprocess import Preprocess
-from .data import extract_examples, load_json, split_by_participant, validate_inputs
+from .data import extract_examples
+from .intake import add_evidence_arguments, checked_inputs, save_private
+from .evidence import digest, infer_batched, verify_candidate, verify_reference
 
 
 def class_metrics(y_true, y_pred, labels):
@@ -51,30 +51,26 @@ def predict(checkpoint, class_count, features):
     model = SignLanguageModel(MAX_LEN, CHANNELS, class_count, MODEL_DIM).cpu().eval()
     model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True), strict=True)
     with torch.inference_mode():
-        logits = model(features, torch.ones(len(features), MAX_LEN, dtype=torch.bool))
+        logits = infer_batched(model, features)
         return logits.argmax(dim=1).tolist()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dataset", type=Path)
-    parser.add_argument("expanded_manifest", type=Path)
+    parser.add_argument("class_manifest", type=Path)
     parser.add_argument("legacy_checkpoint", type=Path)
     parser.add_argument("expanded_checkpoint", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--seed", type=int, default=1729)
+    add_evidence_arguments(parser)
     args = parser.parse_args()
-
-    dataset, manifest = load_json(args.dataset), load_json(args.expanded_manifest)
-    errors = validate_inputs(dataset, manifest)
-    if errors:
-        raise SystemExit("Invalid comparison data:\n- " + "\n- ".join(errors))
-    expanded_labels = [item["id"] for item in manifest["classes"]]
-    if not set(DEFAULT_SIGNS).issubset(expanded_labels):
-        raise SystemExit("Expanded manifest must retain every legacy checkpoint class ID")
-
-    splits, participants = split_by_participant(dataset["utterances"], args.seed)
-    raw_x, y_indices, _ = extract_examples(splits["test"], expanded_labels, MAX_LEN)
+    prepared = checked_inputs(args)
+    expanded_labels = [item["id"] for item in prepared.model_classes["classes"]]
+    verify_reference(args.legacy_checkpoint, DEFAULT_SIGNS)
+    verify_candidate(args.expanded_checkpoint, prepared)
+    participants = prepared.participants
+    raw_x, y_indices, _ = extract_examples(prepared.examples_for("test"), expanded_labels, MAX_LEN)
     if len(raw_x) == 0:
         raise SystemExit("The held-out test participant group contains no sign segments")
     preprocess = Preprocess(MAX_LEN).cpu().eval()
@@ -90,11 +86,15 @@ def main():
     # Compare like-for-like on the legacy classes, then report the expanded model on all classes.
     shared = [(actual, old, new) for actual, old, new in zip(truth, legacy_predictions, expanded_predictions)
               if actual in DEFAULT_SIGNS]
+    novel = [(a, b) for a, b in zip(truth, expanded_predictions) if a not in DEFAULT_SIGNS]
     report = {
+        "newClassesOnly": class_metrics([x[0] for x in novel], [x[1] for x in novel],
+                                        expanded_labels[len(DEFAULT_SIGNS):]) if novel else None,
         "seed": args.seed,
-        "datasetSha256": hashlib.sha256(args.dataset.read_bytes()).hexdigest(),
-        "legacyCheckpointSha256": hashlib.sha256(args.legacy_checkpoint.read_bytes()).hexdigest(),
-        "expandedCheckpointSha256": hashlib.sha256(args.expanded_checkpoint.read_bytes()).hexdigest(),
+        "datasetSha256": prepared.integrity["contentHashes"]["datasetSha256"],
+        "integrityManifestSha256": prepared.integrity["manifestSha256"],
+        "legacyCheckpointSha256": digest(args.legacy_checkpoint),
+        "expandedCheckpointSha256": digest(args.expanded_checkpoint),
         "testParticipants": participants["test"],
         "testSequences": len(truth),
         "legacyClassOrder": DEFAULT_SIGNS,
@@ -107,8 +107,7 @@ def main():
         "expandedModelAllClasses": class_metrics(truth, expanded_predictions, expanded_labels),
         "note": "Same participant-held-out examples and preprocessing. Legacy-vs-expanded comparison is on shared legacy classes; new-class performance is reported separately.",
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    save_private(args.output, report)
     print(f"Wrote old/new checkpoint comparison: {args.output}")
 
 

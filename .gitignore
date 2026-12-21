@@ -39,3 +39,10 @@ uzsl-service/.venv-train/
 # ML model weights (excluded until redistribution rights are verified)
 public/models/uzbek-alphabet.onnx
 uzsl-service/model/best_model.pth
+
+# Private collection exports, reviewer evidence and experimental model bundles
+signal-uzsl-landmarks-*.json
+signal-uzsl-authorization*.json
+signal-uzsl-integrity*.json
+*.pth
+*.pt

@@ -127,6 +127,9 @@ class DatasetIntegrityTests(unittest.TestCase):
             (lambda i: i["authorization"]["permissions"][0].update({"mlTrainingPermitted": False}), "does not permit ML training"),
             (lambda i: i["authorization"]["sources"][0].update({"verified": False}), "unverified"),
             (lambda i: i["authorization"]["consents"][0].update({"status": "revoked"}), "revoked"),
+            (lambda i: i["authorization"]["consents"][0].pop("scope"), "unsupported scope"),
+            (lambda i: i["authorization"]["consents"][0].update({"revokedAt": "test"}), "revoked"),
+            (lambda i: i["authorization"]["permissions"][0].update({"revokedAt": "test"}), "revoked"),
             (lambda i: i["authorization"]["consents"].pop(0), "No consent record"),
         ]:
             payload = make_input()
@@ -134,6 +137,17 @@ class DatasetIntegrityTests(unittest.TestCase):
             result = build_dataset_integrity(payload)
             self.assertFalse(result["ok"])
             self.assertIn(pattern, "\n".join(result["errors"]))
+
+    def test_rate_and_frame_limit_apply_to_integrity_checks(self):
+        payload = make_input()
+        row = payload["dataset"]["utterances"][0]
+        row["nominalSampleRateHz"] = 30
+        row["frames"][1]["timestampMs"] = 20
+        errors = " ".join(build_dataset_integrity(payload)["errors"])
+        self.assertIn("declare 10 FPS", errors)
+        self.assertIn("exceeds 10 FPS", errors)
+        row["frames"] *= 31
+        self.assertIn("300 frames", " ".join(build_dataset_integrity(payload)["errors"]))
 
     def test_malformed_landmarks_and_short_segments_are_rejected(self):
         payload = make_input()

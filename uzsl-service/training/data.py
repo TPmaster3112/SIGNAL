@@ -1,23 +1,88 @@
 """Dataset validation and participant-level splitting for SIGNAL landmarks."""
 
 import json
+import math
+import re
 from pathlib import Path
 
 import numpy as np
 from backend.config import DEFAULT_SIGNS
+from .dataset_integrity import compute_participant_split, DEFAULT_SPLIT_POLICY
+from .registry_validators import BASELINE_CHECKPOINT_SHA256
+
+
+def _unique_fields(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"Repeated JSON field: {key}")
+        obj[key] = value
+    return obj
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _number(value):
+    return type(value) in (float, int) and -3.4e38 <= value <= 3.4e38 and math.isfinite(value)
 
 
 def load_json(path: Path):
     with path.open(encoding="utf-8") as source:
-        return json.load(source)
+        return json.load(source, object_pairs_hook=_unique_fields)
 
 
-def validate_inputs(dataset, manifest):
+def validate_classes(manifest, *, full_prefix=False):
+    if (not isinstance(manifest, dict) or manifest.get("schema") != "signal.uzsl.class-manifest"
+            or type(manifest.get("schemaVersion")) is not int or manifest["schemaVersion"] != 1
+            or manifest.get("language") != "uzsl"):
+        return ["Expected a UzSL class manifest v1"]
+    errors = []
+    if manifest.get("synthetic", False) is not False:
+        errors.append("Class manifest cannot be synthetic")
+    if not _text(manifest.get("reviewedBy")) or manifest["reviewedBy"].startswith("REPLACE_"):
+        errors.append("Class manifest must identify a qualified reviewer")
+    if manifest.get("baselineCheckpointSha256", BASELINE_CHECKPOINT_SHA256) != BASELINE_CHECKPOINT_SHA256:
+        errors.append("Incorrect baseline checkpoint digest")
+    if manifest.get("preprocessingContract", {"rawVectorSize": 1662, "sequenceFrames": 32, "channels": 708}) != {
+            "rawVectorSize": 1662, "sequenceFrames": 32, "channels": 708}:
+        errors.append("Incompatible preprocessing contract")
+    classes = manifest.get("classes")
+    if not isinstance(classes, list) or not classes:
+        return errors + ["Class manifest must contain reviewed classes"]
+    labels = []
+    for index, item in enumerate(classes):
+        if (not isinstance(item, dict) or not _text(item.get("id")) or not _text(item.get("gloss"))
+                or not re.fullmatch("[a-z0-9_']+", item["id"])):
+            errors.append(f"classes[{index}] needs a valid id and gloss")
+            continue
+        label = item["id"]
+        labels.append(label)
+        if not _text(item.get("reviewedBy")) or item["reviewedBy"].startswith("REPLACE_"):
+            errors.append(f"Class {label} needs a reviewer")
+        if "outputIndex" in item and (type(item["outputIndex"]) is not int or item["outputIndex"] != index):
+            errors.append(f"Class {label} has a mismatched outputIndex")
+        if item.get("reviewStatus", "approved" if label in DEFAULT_SIGNS else None) != "approved":
+            errors.append(f"Class {label} must have reviewStatus=approved")
+        if label not in DEFAULT_SIGNS and not _text(item.get("description")):
+            errors.append(f"Expanded class {label} needs a reviewed gesture description")
+    if len(labels) != len(set(labels)):
+        errors.append("Class IDs in manifest must be unique")
+    if (full_prefix or len(labels) >= len(DEFAULT_SIGNS) or any(label not in DEFAULT_SIGNS for label in labels)):
+        if labels[:len(DEFAULT_SIGNS)] != DEFAULT_SIGNS:
+            errors.append("The first 50 class IDs must preserve the production checkpoint order")
+    return errors
+
+
+def validate_inputs(dataset, manifest, *, require_coverage=True):
     errors = []
     if not isinstance(dataset, dict):
         return ["Dataset root must be an object"]
     if not isinstance(manifest, dict):
         return ["Class manifest root must be an object"]
+    if dataset.get("synthetic", False) is not False or type(dataset.get("schemaVersion")) is not int:
+        errors.append("Invalid or synthetic recording export")
     if dataset.get("schema") != "signal.uzsl.landmarks" or dataset.get("schemaVersion") != 1:
         errors.append("Unsupported landmark dataset schema/version")
     if dataset.get("vectorSize") != 1662:
@@ -27,37 +92,12 @@ def validate_inputs(dataset, manifest):
         errors.append("Dataset must contain utterances")
         utterances = []
 
-    classes = manifest.get("classes")
-    if manifest.get("schema") != "signal.uzsl.class-manifest" or manifest.get("schemaVersion") != 1:
-        errors.append("Unsupported class manifest schema/version")
-    if manifest.get("language") != "uzsl":
-        errors.append("Class manifest language must be uzsl")
-    if not str(manifest.get("reviewedBy", "")).strip():
-        errors.append("Class manifest must identify a qualified reviewer")
-    if not isinstance(classes, list) or not classes:
-        errors.append("Class manifest must contain reviewed classes")
-        classes = []
-    labels = []
-    for item in classes:
-        if not isinstance(item, dict) or not str(item.get("id", "")).strip() or not str(item.get("gloss", "")).strip():
-            errors.append("Each manifest class needs nonempty id and gloss")
-            continue
-        if str(item.get("reviewedBy", "")).strip() == "":
-            errors.append(f"Class {item['id']} needs a reviewer")
-        labels.append(item["id"])
-    if len(labels) != len(set(labels)):
-        errors.append("Class IDs in manifest must be unique")
-    if len(labels) >= len(DEFAULT_SIGNS) and labels[:len(DEFAULT_SIGNS)] != DEFAULT_SIGNS:
-        errors.append("The first 50 class IDs must preserve the production checkpoint order")
-    if len(labels) > len(DEFAULT_SIGNS):
-        for item in classes:
-            if isinstance(item, dict) and item.get("id") in labels[len(DEFAULT_SIGNS):]:
-                if not str(item.get("description", "")).strip():
-                    errors.append(f"Expanded class {item['id']} needs a reviewed gesture description")
-                if item.get("reviewStatus") != "approved":
-                    errors.append(f"Expanded class {item['id']} must have reviewStatus=approved")
-
+    errors.extend(validate_classes(manifest))
+    if errors:
+        return errors
+    labels = [item["id"] for item in manifest["classes"]]
     participant_ids = set()
+    utterance_ids = set()
     observed_labels = set()
     sign_segment_count = 0
     for utterance_index, utterance in enumerate(utterances):
@@ -65,12 +105,23 @@ def validate_inputs(dataset, manifest):
         if not isinstance(utterance, dict):
             errors.append(f"{prefix} must be an object")
             continue
-        participant = str(utterance.get("participantId", "")).strip()
-        if not participant:
-            errors.append(f"{prefix}.participantId is required")
-        participant_ids.add(participant)
-        if not str(utterance.get("sessionId", "")).strip():
-            errors.append(f"{prefix}.sessionId is required")
+        uid = utterance.get("id")
+        if not _text(uid) or uid in utterance_ids:
+            errors.append(f"{prefix}.id must be present and unique")
+        else:
+            utterance_ids.add(uid)
+        participant = utterance.get("participantId")
+        if not _text(participant) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{2,39}", participant):
+            errors.append(f"{prefix}.participantId must be a pseudonymous code (3–40)")
+        else:
+            participant_ids.add(participant)
+        session = utterance.get("sessionId")
+        if not _text(session) or not re.fullmatch(r"[A-Za-z0-9_-]{3,60}", session):
+            errors.append(f"{prefix}.sessionId must be a pseudonymous code (3–60)")
+        if utterance.get("nominalSampleRateHz") != 10:
+            errors.append(f"{prefix}.nominalSampleRateHz must be 10")
+        if utterance.get("synthetic", False) is not False:
+            errors.append(f"{prefix} cannot be synthetic")
         if utterance.get("language") != "uzsl" or utterance.get("consentConfirmed") is not True:
             errors.append(f"{prefix} must be UzSL data with explicit consent")
         if utterance.get("source") != "SIGNAL browser landmark recorder" or utterance.get("boundaryMethod") != "human-marked":
@@ -80,6 +131,9 @@ def validate_inputs(dataset, manifest):
         if not isinstance(frames, list) or len(frames) < 2:
             errors.append(f"{prefix} must contain at least two frames")
             continue
+        if len(frames) > 300:
+            errors.append(f"{prefix} exceeds 300 frames")
+            continue
         timestamps = []
         for frame_index, frame in enumerate(frames):
             if not isinstance(frame, dict):
@@ -87,26 +141,28 @@ def validate_inputs(dataset, manifest):
                 continue
             timestamp = frame.get("timestampMs")
             vector = frame.get("landmarks")
-            if not isinstance(timestamp, (int, float)) or not np.isfinite(timestamp):
+            if type(timestamp) is not int or timestamp > 2**53 - 1:
                 errors.append(f"{prefix}.frames[{frame_index}] has an invalid timestamp")
             else:
                 timestamps.append(float(timestamp))
                 if timestamp < 0:
                     errors.append(f"{prefix}.frames[{frame_index}] timestamp must be nonnegative")
             hand_count = frame.get("handCount")
-            if not isinstance(hand_count, int) or not 0 <= hand_count <= 2:
+            if type(hand_count) is not int or not 0 <= hand_count <= 2:
                 errors.append(f"{prefix}.frames[{frame_index}] handCount must be an integer from 0 to 2")
             if not isinstance(vector, list) or len(vector) != 1662:
                 errors.append(f"{prefix}.frames[{frame_index}] must contain a 1662-value vector")
+            elif not all(_number(v) for v in vector):
+                errors.append(f"{prefix}.frames[{frame_index}] landmarks must be finite float32 numbers")
             else:
-                try:
-                    numeric_vector = np.asarray(vector, dtype=np.float64)
-                    if not np.isfinite(numeric_vector).all():
-                        errors.append(f"{prefix}.frames[{frame_index}] contains non-finite landmarks")
-                except (TypeError, ValueError):
-                    errors.append(f"{prefix}.frames[{frame_index}] landmarks must be numeric")
+                # The recorder zero-fills absent right / left hand slots (21 xyz points each).
+                detected = int(any(vector[1536:1599])) + int(any(vector[1599:1662]))
+                if hand_count != detected:
+                    errors.append(f"{prefix}.frames[{frame_index}] handCount conflicts with hand landmarks")
         if len(timestamps) != len(frames) or any(b <= a for a, b in zip(timestamps, timestamps[1:])):
             errors.append(f"{prefix} timestamps must be strictly increasing")
+        elif any(b - a < 100 for a, b in zip(timestamps, timestamps[1:])):
+            errors.append(f"{prefix} exceeds 10 FPS")
         if not isinstance(segments, list) or not segments:
             errors.append(f"{prefix} must contain manually labelled segments")
             continue
@@ -116,7 +172,10 @@ def validate_inputs(dataset, manifest):
                 errors.append(f"{prefix}.segments[{segment_index}] must be an object")
                 continue
             kind = segment.get("kind")
-            label = str(segment.get("gloss", "")).strip()
+            label = segment.get("gloss")
+            if not isinstance(label, str) or label != label.strip():
+                errors.append(f"{prefix}.segments[{segment_index}] invalid gloss")
+                continue
             if kind not in ("sign", "transition", "non-sign"):
                 errors.append(f"{prefix}.segments[{segment_index}] kind must be sign, transition, or non-sign")
             elif kind == "sign":
@@ -127,7 +186,7 @@ def validate_inputs(dataset, manifest):
             elif label:
                 errors.append(f"{prefix}.segments[{segment_index}] non-sign segments cannot have a class gloss")
             start, end = segment.get("startFrame"), segment.get("endFrame")
-            if not isinstance(start, int) or not isinstance(end, int) or start != next_start or end <= start or end > len(frames):
+            if type(start) is not int or type(end) is not int or start != next_start or end <= start or end > len(frames):
                 errors.append(f"{prefix}.segments[{segment_index}] frame range must be valid, contiguous, and half-open")
             else:
                 if end - start < 2:
@@ -140,12 +199,16 @@ def validate_inputs(dataset, manifest):
                         isinstance(frame, dict) and isinstance(frame.get("handCount"), int)
                         and frame["handCount"] > 0 for frame in sign_frames
                     )
+                    if visible < 8:
+                        errors.append(f"{prefix}.segments[{segment_index}] needs at least eight visible frames")
                     if sign_frames and visible / len(sign_frames) < 0.75:
                         errors.append(f"{prefix}.segments[{segment_index}] hands must be visible in at least 75% of sign frames")
                 next_start = end
         if next_start != len(frames):
             errors.append(f"{prefix} segments must cover the complete utterance")
 
+    if not require_coverage:
+        return errors
     if len(participant_ids) < 3:
         errors.append("At least three distinct participants are required for train/validation/test splits")
     if sign_segment_count == 0:
@@ -158,23 +221,17 @@ def validate_inputs(dataset, manifest):
 
 
 def split_by_participant(utterances, seed):
-    participants = sorted({item["participantId"] for item in utterances})
-    if len(participants) < 3:
-        raise ValueError("Need at least three participants for independent train/validation/test splits")
-    rng = np.random.default_rng(seed)
-    rng.shuffle(participants)
-    train_count = max(1, int(round(len(participants) * 0.70)))
-    validation_count = max(1, int(round(len(participants) * 0.15)))
-    if train_count + validation_count >= len(participants):
-        train_count = len(participants) - 2
-        validation_count = 1
-    train_people = set(participants[:train_count])
-    validation_people = set(participants[train_count:train_count + validation_count])
-    test_people = set(participants[train_count + validation_count:])
-    assignments = {}
-    for name, people in (("train", train_people), ("validation", validation_people), ("test", test_people)):
-        assignments[name] = [item for item in utterances if item["participantId"] in people]
-    return assignments, {"train": sorted(train_people), "validation": sorted(validation_people), "test": sorted(test_people)}
+    result = compute_participant_split(
+        sorted({item["participantId"] for item in utterances}), {**DEFAULT_SPLIT_POLICY, "seed": seed}
+    )
+    if not result["ok"]:
+        raise ValueError("; ".join(result["errors"]))
+    return partition(utterances, result["participantsBySplit"]), result["participantsBySplit"]
+
+
+def partition(utterances, participants_by_split):
+    return {name: [row for row in utterances if row["participantId"] in people]
+            for name, people in participants_by_split.items()}
 
 
 def extract_examples(utterances, labels, sequence_length=32):

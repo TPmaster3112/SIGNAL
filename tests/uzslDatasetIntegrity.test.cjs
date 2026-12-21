@@ -439,3 +439,17 @@ test('TypeScript and Python produce identical canonical manifest SHA-256 for ide
   assert.equal(pyResult.ok, true, pyResult.errors.join('\n'));
   assert.equal(pyResult.sha, tsResult.manifest.manifestSha256);
 });
+
+test('explicit scope, active consent and recorder cadence are required', () => {
+  for (const edit of [
+    (p) => delete p.authorization.consents[0].scope,
+    (p) => p.authorization.consents[0].revokedAt = '2026-01-01',
+    (p) => p.authorization.permissions[0].revokedAt = '2026-01-01',
+    (p) => p.dataset.utterances[0].nominalSampleRateHz = 12,
+    (p) => p.dataset.utterances[0].frames[1].timestampMs = 90,
+  ]) {
+    const input = makeSyntheticInput();
+    edit(input);
+    assert.equal(integrity.buildDatasetIntegrity(input).ok, false);
+  }
+});

@@ -53,7 +53,7 @@ export function evaluatePromotionEligibility(
   const modelErrors = validateModelRegistryEntry(model);
   blockingReasons.push(...modelErrors);
 
-  if (context.expectedCheckpointSha256 && model.checkpointSha256 !== context.expectedCheckpointSha256) {
+  if (!context.expectedCheckpointSha256 || model.checkpointSha256 !== context.expectedCheckpointSha256) {
     blockingReasons.push('Checkpoint SHA-256 verification failed.');
   }
   if (model.compatibilityStatus !== 'compatible') {
@@ -67,8 +67,13 @@ export function evaluatePromotionEligibility(
     blockingReasons.push('Dataset manifest not found.');
   } else {
     blockingReasons.push(...validateDatasetRegistryEntry(dataset));
-    if (dataset.status !== 'validated' && dataset.status !== 'approved_for_training') {
-      blockingReasons.push(`Dataset status is "${dataset.status}" (must be validated or approved_for_training).`);
+    if (dataset.datasetVersion !== model.datasetVersion || !dataset.participantSeparated ||
+        dataset.classManifest.length !== model.numClasses ||
+        dataset.classManifest.some((label, i) => model.classManifest[i] !== label)) {
+      blockingReasons.push('Dataset version, participant split or output labels differ from model.');
+    }
+    if (dataset.status !== 'approved_for_training') {
+      blockingReasons.push(`Dataset status is "${dataset.status}" (must be approved_for_training).`);
     }
     if (!dataset.provenance.consentVerified) {
       blockingReasons.push('Dataset provenance consentVerified is false.');
@@ -84,6 +89,17 @@ export function evaluatePromotionEligibility(
         requireHeldOutSplit: true,
       })
     );
+    const report = model.evaluationReport;
+    if (report.modelId !== model.modelId || report.modelVersion !== model.modelVersion ||
+        report.datasetVersion !== model.datasetVersion) {
+      blockingReasons.push('Evaluation evidence refers to a different model or dataset.');
+    }
+    if (model.classManifest.some((label, index) => {
+      const support = report.perClassMetrics?.[label]?.support;
+      const row = report.confusionMatrix?.[index];
+      return !Number.isInteger(support) || support <= 0 || !Array.isArray(row) ||
+        support !== row.reduce((sum, count) => sum + count, 0);
+    })) blockingReasons.push('Every model label needs matching positive held-out support.');
     if (!model.evaluationReport.participantSeparated) {
       blockingReasons.push('Evaluation report must be participant-separated.');
     }

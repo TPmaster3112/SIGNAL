@@ -150,5 +150,24 @@
     "mappableToSignal": false,
     "authorizationStatus": "excluded",
     "notes": "American Sign Language is NOT interchangeable with Uzbek Sign Language; strictly excluded."
+  },
+  {
+    "sourceId": "sayfullo-uzsl-research-1456",
+    "name": "Uzbek Sign Language AI · independent research classifier",
+    "url": "https://github.com/sayfullo1994sm-byte/uzbek-sign-language-ai/tree/2fec9468f37f772b16a35a81cd3cf8d8aa7d15c6",
+    "creator": "Sayfullo Bo'rixonzoda",
+    "languageCovered": "Uzbek Sign Language (UzSL)",
+    "sourceCategory": "uzsl_dynamic",
+    "description": "Opt-in inference with a separate CNN/BiGRU checkpoint. No mapping to baseline output indices.",
+    "documentedClasses": 1456,
+    "documentedParticipants": null,
+    "formats": ["PyTorch checkpoint", "300-coordinate sequences"],
+    "license": "MIT project. Participant training rights not established.",
+    "researchPermitted": "unclear",
+    "commercialPermitted": "unclear",
+    "containsRealUzSL": true,
+    "mappableToSignal": false,
+    "authorizationStatus": "permission_required",
+    "notes": "Checkpoint inference only. Training and evaluation in upstream train_model.py reuse base sequences. Do not import recordings or promote these classes."
   }
 ]

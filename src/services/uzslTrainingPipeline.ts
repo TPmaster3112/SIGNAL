@@ -252,7 +252,8 @@ export function runTrainingPipeline(input: UzSLPipelineRunInput): UzSLPipelineRu
   // 8. Training execution adapter
   let execStatus: UzSLPipelineStageStatus = 'blocked';
   const execErrors: string[] = [];
-  let didTrainRealWeights = false;
+  // This browser planner has no trusted worker transport or access to checkpoint bytes.
+  const didTrainRealWeights = false;
 
   if (preflightFailed) {
     execStatus = 'blocked';
@@ -270,8 +271,8 @@ export function runTrainingPipeline(input: UzSLPipelineRunInput): UzSLPipelineRu
       execStatus = 'failed';
       execErrors.push('Offline worker did not supply a checkpoint artifact.');
     } else {
-      execStatus = 'passed';
-      didTrainRealWeights = true;
+      // Continue schema validation, but never turn supplied metadata into an execution receipt.
+      execErrors.push('Offline execution cannot be verified from browser metadata. Use the Python trainer.');
     }
   }
 
@@ -287,7 +288,7 @@ export function runTrainingPipeline(input: UzSLPipelineRunInput): UzSLPipelineRu
   // 9. Checkpoint artifact validation
   let artifactStatus: UzSLPipelineStageStatus = isDryRun ? 'skipped_dry_run' : 'blocked';
   const artifactErrors: string[] = [];
-  if (!isDryRun && execStatus === 'passed') {
+  if (!preflightFailed && executionMode === 'offline_worker' && input.workerAvailable && input.checkpointArtifact) {
     artifactErrors.push(...validateArtifactManifest(input.checkpointArtifact, config.numClasses));
     artifactStatus = artifactErrors.length === 0 ? 'passed' : 'failed';
   }
@@ -295,7 +296,7 @@ export function runTrainingPipeline(input: UzSLPipelineRunInput): UzSLPipelineRu
     stage: 'checkpoint_artifact_validation',
     status: artifactStatus,
     inputs: { artifactId: input.checkpointArtifact?.artifactId ?? null },
-    outputs: { verified: artifactStatus === 'passed' },
+    outputs: { metadataValid: artifactStatus === 'passed', verified: false },
     errors: artifactErrors,
     isSimulated: isDryRun,
   });
@@ -321,7 +322,7 @@ export function runTrainingPipeline(input: UzSLPipelineRunInput): UzSLPipelineRu
     stage: 'evaluation',
     status: evalStatus,
     inputs: { reportId: input.evaluationReport?.reportId ?? null },
-    outputs: { heldOutVerified: evalStatus === 'passed' },
+    outputs: { metadataValid: evalStatus === 'passed', heldOutVerified: false },
     errors: evalErrors,
     isSimulated: isDryRun,
   });
@@ -359,7 +360,7 @@ export function runTrainingPipeline(input: UzSLPipelineRunInput): UzSLPipelineRu
     stage: 'model_registry_integration',
     status: registryStatus,
     inputs: { modelId: input.candidateModel?.modelId ?? null },
-    outputs: { registered: registryStatus === 'passed' },
+    outputs: { metadataValid: registryStatus === 'passed', registered: false },
     errors: registryErrors,
     isSimulated: isDryRun,
   });
@@ -373,9 +374,7 @@ export function runTrainingPipeline(input: UzSLPipelineRunInput): UzSLPipelineRu
     ? 'failed'
     : isDryRun
       ? 'dry_run_validated'
-      : registryStatus === 'passed'
-        ? 'completed_offline'
-        : 'blocked';
+      : 'blocked';
 
   const artifactHashes: Record<string, string> = {};
   if (input.checkpointArtifact && artifactStatus === 'passed') {

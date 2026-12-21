@@ -445,7 +445,7 @@ function validatePermissionRecord(permission: UzslPermissionRecord, sourceId: st
   if (permission.sourceId !== sourceId) {
     errors.push(`Permission "${permission.permissionId}" does not belong to source "${sourceId}"`);
   }
-  if (permission.status === 'revoked') {
+  if (permission.status === 'revoked' || permission.revokedAt) {
     errors.push(`Permission "${permission.permissionId}" is revoked`);
   } else if (permission.status !== 'active') {
     errors.push(`Permission "${permission.permissionId}" is not active (status=${permission.status})`);
@@ -493,7 +493,7 @@ function resolveConsent(
         `Consent record "${consent.consentRecordId}" belongs to a different participant pseudonym`
       );
     }
-    if (consent.status === 'revoked') {
+    if (consent.status === 'revoked' || consent.revokedAt) {
       errors.push(`Consent for participant "${participantPseudonym}" is revoked`);
     } else if (consent.status !== 'granted') {
       errors.push(
@@ -503,12 +503,12 @@ function resolveConsent(
     if (consent.verified !== true) {
       errors.push(`Consent for participant "${participantPseudonym}" is unverified`);
     }
-    if (consent.scope && consent.scope !== 'landmark_training') {
+    if (consent.scope !== 'landmark_training') {
       errors.push(`Consent for participant "${participantPseudonym}" has unsupported scope`);
     }
   }
   const granted = matching.find(
-    (c) => c.status === 'granted' && c.verified === true && (!c.scope || c.scope === 'landmark_training')
+    (c) => c.status === 'granted' && c.verified === true && c.scope === 'landmark_training' && !c.revokedAt
   );
   return { consent: granted, errors };
 }
@@ -640,6 +640,7 @@ export function buildDatasetIntegrity(
     } else {
       participants.add(participant);
     }
+    if (utterance.nominalSampleRateHz !== 10) report.schemaErrors.push(`${prefix} must declare 10 FPS`);
     if (!utterance.sessionId?.trim()) report.schemaErrors.push(`${prefix}.sessionId is required`);
     if (utterance.language !== 'uzsl') report.schemaErrors.push(`${prefix}.language must be uzsl`);
     if (utterance.consentConfirmed !== true) {
@@ -706,6 +707,7 @@ export function buildDatasetIntegrity(
       report.schemaErrors.push(`${prefix} must contain at least two frames`);
       return;
     }
+    if (frames.length > 300) report.schemaErrors.push(`${prefix} exceeds 300 frames`);
     let lastTimestamp = -Infinity;
     let allFramesStructurallyValid = true;
     frames.forEach((frame, frameIndex) => {
@@ -724,6 +726,7 @@ export function buildDatasetIntegrity(
         if (timestamp <= lastTimestamp) {
           report.schemaErrors.push(`${fPrefix}.timestampMs must be strictly increasing`);
         }
+        if (timestamp - lastTimestamp < 100) report.schemaErrors.push(`${fPrefix} exceeds 10 FPS`);
         lastTimestamp = timestamp;
       }
       const handCount = (frame as UzslLandmarkFrame).handCount;

@@ -14,10 +14,11 @@ def make_utterance(participant, shift=0):
     timestamps = [0, 100, 300, 600, 800, 1000, 1200, 1400, 1600, 1800]
     for index, timestamp in enumerate(timestamps):
         vector = np.full(1662, shift + index / 10, dtype=float).tolist()
+        vector[1536] = vector[1599] = 0.2
         frames.append({"timestampMs": timestamp, "handCount": 2, "landmarks": vector})
     return {
         "id": participant, "language": "uzsl", "participantId": participant,
-        "sessionId": "session-a", "consentConfirmed": True,
+        "sessionId": "session-a", "nominalSampleRateHz": 10, "consentConfirmed": True,
         "source": "SIGNAL browser landmark recorder", "boundaryMethod": "human-marked",
         "frames": frames,
         "segments": [{"kind": "sign", "gloss": "bahor", "startFrame": 0, "endFrame": 10}],
@@ -65,8 +66,8 @@ class TrainingDataTests(unittest.TestCase):
             {"id": label, "gloss": label, "reviewedBy": "expert"} for label in DEFAULT_SIGNS
         ]
         self.assertTrue(any("first 50 class IDs" in error for error in validate_inputs(dataset, manifest)))
-        manifest["classes"][-1].update({"description": "reviewed description", "reviewStatus": "approved"})
-        manifest["classes"] = [{"id": label, "gloss": label, "reviewedBy": "expert"} for label in DEFAULT_SIGNS] + [manifest["classes"][-1]]
+        manifest["classes"][0].update({"description": "reviewed description", "reviewStatus": "approved"})
+        manifest["classes"] = [{"id": label, "gloss": label, "reviewedBy": "expert"} for label in DEFAULT_SIGNS] + [manifest["classes"][0]]
         self.assertTrue(any("real labeled sign segment" in error for error in validate_inputs(dataset, manifest)))
 
     def test_resamples_raw_frames_to_32_then_preprocesses_to_708_channels(self):

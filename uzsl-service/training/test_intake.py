@@ -1,0 +1,231 @@
+"""Synthetic data only. These tests must never train weights or authorize a real dataset."""
+import copy
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+import torch
+
+from . import train, validate_dataset
+from .data import load_json, validate_inputs, split_by_participant
+from .dataset_integrity import compute_participant_split, build_dataset_integrity, verify_dataset_integrity_manifest
+from .evidence import digest, rejection_report, seal_bundle, verify_candidate
+from .intake import (AuthorizedInputs, authorize, check_review, coverage,
+                     identity_for, read_exports, review_template, save_private)
+from .test_data import make_dataset, make_manifest
+from .test_dataset_integrity import make_input
+
+
+def baseline():
+    return load_json(Path(__file__).with_name("baseline_manifest.v1.json"))
+
+
+def write(path, obj):
+    path.write_text(json.dumps(obj, allow_nan=False))
+    return path
+
+
+def test_capture_boundaries_and_recording_provenance():
+    for change, expected in (
+        ({"sessionId": "person@example.net"}, "sessionId"),
+        ({"participantId": "  abc"}, "participantId"),
+        ({"nominalSampleRateHz": 30}, "10"),
+        ({"consentConfirmed": 1}, "consent"),
+        ({"synthetic": True}, "synthetic"),
+    ):
+        data = make_dataset()
+        data["utterances"][0].update(change)
+        assert expected in " ".join(validate_inputs(data, make_manifest()))
+    data = make_dataset()
+    row = data["utterances"][0]
+    row["frames"][1]["timestampMs"] = 99
+    row["frames"][2]["handCount"] = 0
+    row["frames"][3]["landmarks"][1] = True
+    row["frames"][4]["landmarks"][1] = "1"
+    row["frames"][5]["landmarks"][1] = 1e100
+    errors = " ".join(validate_inputs(data, make_manifest()))
+    assert "10 FPS" in errors and "conflicts" in errors
+    assert errors.count("finite float32") == 3
+    row["frames"] *= 31
+    assert "300 frames" in " ".join(validate_inputs(data, make_manifest()))
+
+
+def test_reject_bad_review_metadata_and_shortcut_manifest():
+    for update in ({"id": "different"}, {"reviewedBy": None}, {"reviewedBy": False},
+                   {"outputIndex": True}, {"gloss": ["x"]}, {"reviewStatus": "pending"}):
+        classes = baseline()
+        classes["classes"][0].update(update)
+        with pytest.raises(ValueError):
+            identity_for(classes)
+    with pytest.raises(ValueError, match="first 50"):
+        identity_for(make_manifest())
+
+
+def test_multiple_exports_and_duplicate_detection(tmp_path):
+    data = make_dataset()
+    for index, row in enumerate(data["utterances"]):
+        write(tmp_path / f"{index}.json", {**data, "utterances": [row]})
+    merged = read_exports(tmp_path, baseline())
+    assert len(merged["utterances"]) == 3
+    result = coverage(merged, baseline(), 1729)
+    assert result["coverageOnly"] is True
+    assert result["classes"]["bahor"]["samplesMissing"] == 12
+    assert result["classes"]["bahor"]["missingSplits"] == []
+    assert result["classes"]["birga"]["participantsMissing"] == 3
+    duplicate = copy.deepcopy(data["utterances"][0])
+    duplicate["id"] = "other"
+    duplicate["participantId"] = "other"
+    duplicate["segments"][0]["gloss"] = "birga"
+    for frame in duplicate["frames"]:
+        frame["timestampMs"] += 900
+    write(tmp_path / "dup.json", {**data, "utterances": [duplicate]})
+    with pytest.raises(ValueError, match="Duplicate sign coordinates"):
+        read_exports(tmp_path, baseline())
+
+
+def test_enforce_per_export_not_whole_corpus_limit(tmp_path):
+    data = make_dataset()
+    for item in data["utterances"]:
+        item["frames"] = [{**item["frames"][0], "timestampMs": i*100} for i in range(201)]
+        item["segments"][0]["endFrame"] = 201
+    with pytest.raises(ValueError, match="600"):
+        read_exports(write(tmp_path / "all.json", data), baseline())
+    (tmp_path / "all.json").unlink()
+    for index, row in enumerate(data["utterances"]):
+        write(tmp_path / f"{index}.json", {**data, "utterances": [row]})
+    assert sum(len(u["frames"]) for u in read_exports(tmp_path, baseline())["utterances"]) == 603
+
+
+def test_review_template_is_unapproved_and_bound_to_exact_content(tmp_path):
+    classes = baseline()
+    data = make_dataset()
+    template = review_template(data, classes)
+    assert template["status"] == "pending" and not template["permissions"][0]["mlTrainingPermitted"]
+    assert all(not row["verified"] for row in template["consents"])
+    with pytest.raises(ValueError, match="explicitly approve"):
+        authorize(data, classes, template, 1729)
+    save_private(tmp_path / "review.json", template)
+    with pytest.raises(FileExistsError):
+        save_private(tmp_path / "review.json", template)
+    data["utterances"][0]["frames"][0]["landmarks"][0] += 1e-9
+    assert template["recordingsSha256"] != review_template(data, classes)["recordingsSha256"]
+    classes["classes"][0]["gloss"] = "different"
+    assert template["classesSha256"] != review_template(data, classes)["classesSha256"]
+
+
+def test_review_record_guards_do_not_trust_flags_alone():
+    template = review_template(make_dataset(), baseline())
+    # Isolated schema validation fixture. These fictional records never enter training.
+    review = copy.deepcopy(template)
+    review.update(status="approved_for_training", datasetId="test-only", datasetVersion="test-1", reviewedBy="test")
+    review["sources"][0].update(verified=True, verificationRef="test-ref")
+    review["permissions"][0].update(permissionId="test-right", status="active", verified=True, mlTrainingPermitted=True)
+    for i, consent in enumerate(review["consents"]):
+        consent.update(status="granted", verified=True, scope="landmark_training", consentRecordId=f"test-{i}")
+    check_review(review, template)
+    for key, update in (
+        ("consents", {"scope": None}), ("consents", {"revokedAt": "2026-01-01"}),
+        ("consents", {"status": "revoked"}), ("consents", {"participantPseudonym": "unmatched"}),
+        ("consents", {"consentRecordId": "test-1"}), ("permissions", {"basis": "verified_license"}),
+        ("permissions", {"status": "pending"}), ("permissions", {"mlTrainingPermitted": False}),
+        ("sources", {"synthetic": True}), ("sources", {"verificationRef": ""}),
+    ):
+        mutated = copy.deepcopy(review)
+        mutated[key][0].update(update)
+        with pytest.raises(ValueError):
+            check_review(mutated, template)
+    with pytest.raises(ValueError, match="coverage"):
+        authorize(make_dataset(), baseline(), review, 1729)
+    with pytest.raises(ValueError, match="changed"):
+        check_review(dict(review, recordingsSha256="0"*64), template)
+
+
+def test_same_split_for_integrity_training_and_evaluation():
+    rows = [{"participantId": f"test-{i}"} for i in range(10)] * 2
+    split, participants = split_by_participant(rows, 1729)
+    expected = compute_participant_split([f"test-{i}" for i in range(10)])
+    assert participants == expected["participantsBySplit"]
+    assert all(expected["assignments"][u["participantId"]] == name for name, group in split.items() for u in group)
+
+
+def test_withheld_classes_are_never_seen_during_fit_or_model_selection():
+    classes = baseline()
+    classes["classes"].append(dict(id="held_out", gloss="test only", description="fixture",
+                                   reviewedBy="test", reviewStatus="approved", evaluationOnly=True))
+    identity_for(classes)
+    records = [{"segments": [{"kind": "sign", "gloss": "bahor"}, {"kind": "sign", "gloss": "held_out"}]}]
+    prepared = AuthorizedInputs(classes, {}, dict(train=records, validation=records, test=records))
+    assert len(prepared.model_classes["classes"]) == 50
+    for name in prepared.split:
+        assert [s["gloss"] for u in prepared.examples_for(name) for s in u["segments"]] == ["bahor"]
+    with pytest.raises(ValueError):
+        list(prepared.examples_for("train", unknown=True))
+    assert next(prepared.examples_for("test", unknown=True))["segments"][0]["gloss"] == "held_out"
+    classes["classes"][0]["evaluationOnly"] = True
+    with pytest.raises(ValueError):
+        identity_for(classes)
+
+
+def test_uncalibrated_unknown_measurement_does_not_invent_evidence():
+    known = torch.tensor([[3., 0.], [1., 1.]])
+    assert rejection_report(known)["unknownRejectionRate"] is None
+    measured = rejection_report(known, torch.zeros(3, 2))
+    assert measured["unknownRejectionRate"] == 1 and measured["knownRejectionRate"] == .5
+    assert not measured["productionConnected"] and not measured["calibrated"]
+    with pytest.raises(ValueError):
+        rejection_report(torch.full((2, 3), float("nan")))
+
+
+def test_manifest_and_review_required_before_execution(tmp_path, monkeypatch):
+    data = write(tmp_path / "data.json", make_dataset())
+    classes = write(tmp_path / "classes.json", baseline())
+    evidence = write(tmp_path / "unrelated.json", build_dataset_integrity(make_input())["manifest"])
+    assert not verify_dataset_integrity_manifest(load_json(evidence))
+    monkeypatch.setattr("sys.argv", ["validate", str(data), str(classes), "--integrity-manifest", str(evidence)])
+    with pytest.raises(SystemExit):
+        validate_dataset.main()
+    review = tmp_path / "review.json"
+    monkeypatch.setattr("sys.argv", ["validate", str(data), str(classes), "--review-template", str(review)])
+    validate_dataset.main()
+    command = ["train", str(data), str(classes), str(tmp_path / "experiments")]
+    with patch.object(train, "SignLanguageModel") as model:
+        monkeypatch.setattr("sys.argv", command)
+        with pytest.raises(SystemExit):
+            train.main()
+        monkeypatch.setattr("sys.argv", command + ["--integrity-manifest", str(evidence), "--authorization", str(review)])
+        with pytest.raises(SystemExit, match="Blocked"):
+            train.main()
+        model.assert_not_called()
+    assert not (tmp_path / "experiments").exists()
+
+
+def test_comparison_refuses_changed_bundle(tmp_path):
+    prepared = AuthorizedInputs(baseline(), build_dataset_integrity(make_input())["manifest"], {})
+    checkpoint = tmp_path / "best_model.pth"
+    checkpoint.write_bytes(b"synthetic test bytes only, not model weights")
+    for f in ("metrics.json", "training_history.json", "confusion_matrix.csv", "backend_compatibility.json"):
+        (tmp_path / f).write_text("synthetic placeholder for file-integrity test")
+    write(tmp_path / "config.json", {"checkpointSHA256": digest(checkpoint),
+          "labels": [x["id"] for x in prepared.model_classes["classes"]], "participantSplit": prepared.participants,
+          "integrityManifestSha256": prepared.integrity["manifestSha256"]})
+    write(tmp_path / "classes.json", prepared.model_classes)
+    write(tmp_path / "integrity.json", prepared.integrity)
+    seal_bundle(tmp_path, 50)
+    verify_candidate(checkpoint, prepared)
+    (tmp_path / "metrics.json").write_text("altered")
+    with pytest.raises(ValueError, match="does not match"):
+        verify_candidate(checkpoint, prepared)
+
+
+def test_in_memory_review_must_also_validate_consent_and_duplicates():
+    for reason in ("consent", "Duplicate sign coordinates", "synthetic"):
+        data = make_dataset()
+        if reason == "consent":
+            data["utterances"][0]["consentConfirmed"] = False
+        elif reason == "synthetic":
+            data["synthetic"] = True
+        else:
+            data["utterances"][0]["frames"] = data["utterances"][1]["frames"]
+        with pytest.raises(ValueError, match=reason):
+            authorize(data, baseline(), {}, 1729)

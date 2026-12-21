@@ -50,14 +50,23 @@ export function validateUzslLandmarkDataset(value: unknown): string[] {
     return errors;
   }
 
+  const seen = new Set<string>();
+  let totalFrames = 0;
   dataset.utterances.forEach((utterance, utteranceIndex) => {
     const prefix = `utterances[${utteranceIndex}]`;
     if (!utterance || typeof utterance !== 'object') {
       errors.push(`${prefix} must be an object`);
       return;
     }
-    if (!utterance.participantId?.trim()) errors.push(`${prefix}.participantId is required`);
-    if (!utterance.sessionId?.trim()) errors.push(`${prefix}.sessionId is required`);
+    if (typeof utterance.id !== 'string' || !utterance.id.trim() || seen.has(utterance.id)) {
+      errors.push(`${prefix}.id must be present and unique`);
+    }
+    seen.add(utterance.id);
+    if (utterance.nominalSampleRateHz !== 10 || utterance.source !== 'SIGNAL browser landmark recorder') {
+      errors.push(`${prefix} must come from the 10 FPS SIGNAL recorder`);
+    }
+    if (typeof utterance.participantId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{2,39}$/.test(utterance.participantId)) errors.push(`${prefix}.participantId is required`);
+    if (typeof utterance.sessionId !== 'string' || !/^[A-Za-z0-9_-]{3,60}$/.test(utterance.sessionId)) errors.push(`${prefix}.sessionId is required`);
     if (utterance.language !== 'uzsl') errors.push(`${prefix}.language must be uzsl`);
     if (utterance.consentConfirmed !== true) errors.push(`${prefix}.consentConfirmed must be true`);
     if (utterance.boundaryMethod !== 'human-marked') errors.push(`${prefix}.boundaryMethod must be human-marked`);
@@ -66,18 +75,29 @@ export function validateUzslLandmarkDataset(value: unknown): string[] {
       return;
     }
 
+    totalFrames += utterance.frames.length;
+    if (utterance.frames.length > 300) errors.push(`${prefix} exceeds 300 frames`);
     let lastTimestamp = -Infinity;
     utterance.frames.forEach((frame, frameIndex) => {
-      if (!Number.isFinite(frame.timestampMs) || frame.timestampMs < 0 || frame.timestampMs <= lastTimestamp) {
+      if (!frame || typeof frame !== 'object') {
+        errors.push(`${prefix}.frames[${frameIndex}] must be an object`);
+        return;
+      }
+      if (!Number.isSafeInteger(frame.timestampMs) || frame.timestampMs < 0 || frame.timestampMs <= lastTimestamp) {
         errors.push(`${prefix}.frames[${frameIndex}].timestampMs must be finite and strictly increasing`);
       }
+      if (frame.timestampMs - lastTimestamp < 100) errors.push(`${prefix} exceeds 10 FPS`);
       lastTimestamp = frame.timestampMs;
       if (!Number.isInteger(frame.handCount) || frame.handCount < 0 || frame.handCount > 2) {
         errors.push(`${prefix}.frames[${frameIndex}].handCount must be between 0 and 2`);
       }
       if (!Array.isArray(frame.landmarks) || frame.landmarks.length !== 1662 ||
-          !frame.landmarks.every(Number.isFinite)) {
+          !frame.landmarks.every((v) => Number.isFinite(v) && Math.abs(v) <= 3.4e38)) {
         errors.push(`${prefix}.frames[${frameIndex}].landmarks must contain 1662 finite numbers`);
+      } else {
+        const count = Number(frame.landmarks.slice(1536, 1599).some(Boolean)) +
+          Number(frame.landmarks.slice(1599).some(Boolean));
+        if (count !== frame.handCount) errors.push(`${prefix}.frames[${frameIndex}] handCount conflicts with hand landmarks`);
       }
     });
 
@@ -87,6 +107,10 @@ export function validateUzslLandmarkDataset(value: unknown): string[] {
     }
     let nextStart = 0;
     utterance.segments.forEach((segment, segmentIndex) => {
+      if (!segment || typeof segment.gloss !== 'string' || segment.gloss !== segment.gloss.trim()) {
+        errors.push(`${prefix}.segments[${segmentIndex}] invalid gloss`);
+        return;
+      }
       if (!['sign', 'transition', 'non-sign'].includes(segment.kind)) {
         errors.push(`${prefix}.segments[${segmentIndex}].kind must be sign, transition, or non-sign`);
       }
@@ -100,10 +124,14 @@ export function validateUzslLandmarkDataset(value: unknown): string[] {
           !Number.isInteger(segment.endFrame) || segment.endFrame <= segment.startFrame ||
           segment.endFrame > utterance.frames.length) {
         errors.push(`${prefix}.segments[${segmentIndex}] must form a valid contiguous frame range`);
+      } else if (segment.endFrame - segment.startFrame < 2) {
+        errors.push(`${prefix}.segments[${segmentIndex}] needs at least 2 frames`);
       } else if (segment.kind === 'sign') {
         const signFrames = utterance.frames.slice(segment.startFrame, segment.endFrame);
         if (signFrames.length < 8) errors.push(`${prefix}.segments[${segmentIndex}] sign needs at least 8 frames`);
-        if (signFrames.length && signFrames.filter((frame) => frame.handCount > 0).length / signFrames.length < 0.75) {
+        const visible = signFrames.filter((frame) => frame?.handCount > 0).length;
+        if (visible < 8) errors.push(`${prefix}.segments[${segmentIndex}] needs 8 visible frames`);
+        if (signFrames.length && visible / signFrames.length < 0.75) {
           errors.push(`${prefix}.segments[${segmentIndex}] hands must be detected in at least 75% of sign frames`);
         }
       }
@@ -112,6 +140,7 @@ export function validateUzslLandmarkDataset(value: unknown): string[] {
     if (nextStart !== utterance.frames.length) errors.push(`${prefix}.segments must cover every frame`);
   });
 
+  if (totalFrames > 600) errors.push('A single recorder export cannot exceed 600 frames');
   return errors;
 }
 
@@ -129,6 +158,7 @@ export interface UzslManifestClassEntry {
   id: string;
   gloss: string;
   reviewedBy: string;
+  evaluationOnly?: boolean;
   reviewStatus?: 'approved' | 'pending' | 'rejected';
   description?: string;
   outputIndex?: number;
@@ -155,7 +185,7 @@ export function validateUzslClassManifest(
     errors.push('Unsupported class manifest schema/version');
   }
   if (manifest.language !== 'uzsl') errors.push('Class manifest language must be uzsl');
-  if (!manifest.reviewedBy?.trim()) errors.push('Class manifest reviewedBy is required');
+  if (typeof manifest.reviewedBy !== 'string' || !manifest.reviewedBy.trim() || manifest.reviewedBy.startsWith('REPLACE_')) errors.push('Class manifest reviewedBy is required');
   if (!Array.isArray(manifest.classes) || manifest.classes.length === 0) {
     errors.push('Class manifest must contain at least one class');
     return errors;
@@ -164,28 +194,44 @@ export function validateUzslClassManifest(
   const seenIds = new Set<string>();
   const baselineSet = new Set(baselineIds);
 
+  let withheld = false;
   manifest.classes.forEach((entry, index) => {
     if (!entry || typeof entry !== 'object') {
       errors.push(`classes[${index}] must be an object`);
       return;
     }
-    if (!entry.id?.trim() || !entry.gloss?.trim() || !entry.reviewedBy?.trim()) {
+    if (typeof entry.id !== 'string' || !/^[a-z0-9_']+$/.test(entry.id) ||
+        typeof entry.gloss !== 'string' || !entry.gloss.trim() ||
+        typeof entry.reviewedBy !== 'string' || !entry.reviewedBy.trim() || entry.reviewedBy.startsWith('REPLACE_')) {
       errors.push(`classes[${index}] must include non-empty id, gloss, and reviewedBy`);
       return;
     }
+    if (entry.outputIndex !== undefined && entry.outputIndex !== index) {
+      errors.push(`classes[${index}].outputIndex does not match position`);
+    }
+    if (entry.evaluationOnly !== undefined && typeof entry.evaluationOnly !== 'boolean') {
+      errors.push('evaluationOnly must be boolean');
+    }
+    if (entry.evaluationOnly) {
+      withheld = true;
+      if (baselineSet.has(entry.id)) errors.push('Baseline classes cannot be withheld');
+    } else if (withheld) errors.push('Evaluation-only labels must form a suffix');
     if (seenIds.has(entry.id)) {
       errors.push(`Duplicate class id in manifest: ${entry.id}`);
     }
     seenIds.add(entry.id);
 
+    if (baselineSet.has(entry.id) && entry.reviewStatus !== undefined && entry.reviewStatus !== 'approved') {
+      errors.push(`Baseline class ${entry.id} has not been approved`);
+    }
     if (!baselineSet.has(entry.id)) {
-      if (entry.reviewStatus !== 'approved' || !entry.description?.trim()) {
+      if (entry.reviewStatus !== 'approved' || typeof entry.description !== 'string' || !entry.description.trim()) {
         errors.push(`Expanded class ${entry.id} requires reviewStatus="approved" and description`);
       }
     }
   });
 
-  if (baselineIds.length > 0 && manifest.classes.length >= baselineIds.length) {
+  if (baselineIds.length > 0) {
     const prefixMatches = baselineIds.every(
       (id, index) => manifest.classes?.[index]?.id === id
     );
@@ -427,7 +473,17 @@ export function generateUzslDatasetReadinessReport(
     (id) => (coverage.classCoverage[id]?.segmentCount ?? 0) < minSamplesPerClass
   );
 
-  const blockingReasons: string[] = [];
+  const blockingReasons: string[] = validateUzslLandmarkDataset(dataset);
+  if (!manifest) blockingReasons.push('A reviewed class manifest is required');
+  else {
+    if (Object.keys(coverage.classCoverage).some((id) => !targetClassIds.includes(id))) {
+      blockingReasons.push('Unknown class in recordings');
+    }
+  }
+  if (targetClassIds.some((id) => (coverage.classCoverage[id]?.participantCount ?? 0) < minParticipants)) {
+    blockingReasons.push('Insufficient participant coverage per class');
+  }
+  blockingReasons.push('Offline review of provenance, consent and participant splits is required before training');
   if (coverage.participantIds.length < minParticipants) {
     blockingReasons.push(
       `Need at least ${minParticipants} distinct participants (found ${coverage.participantIds.length})`
@@ -452,7 +508,7 @@ export function generateUzslDatasetReadinessReport(
   }
 
   return {
-    isReadyForTraining: blockingReasons.length === 0 && coverage.signSegmentCount > 0,
+    isReadyForTraining: false, // Browser capture checks alone never establish training rights.
     expectedSampleCount,
     observedSignSamples: coverage.signSegmentCount,
     participantCoverage: {

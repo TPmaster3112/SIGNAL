@@ -183,3 +183,17 @@ test('App.tsx lazy-loads /model-lab route', () => {
   assert.match(appSource, /lazy\(\(\) => import\('\.\/pages\/UzSLModelLabPage'\)/);
   assert.match(appSource, /path="\/model-lab"/);
 });
+
+test('promotion requires a measured checkpoint digest and evaluation from the same reviewed model', () => {
+  const baseline = modelReg.INITIAL_MODEL_REGISTRY[0];
+  const candidate = { ...baseline, modelId: 'test-only', isImmutableBaseline: false,
+    evaluationReport: {modelId:'other',modelVersion:'0',datasetVersion:'0',
+      perClassMetrics:{}, confusionMatrix:[], participantSeparated:false} };
+  const result = promoSvc.evaluatePromotionEligibility(candidate, datasetReg.INITIAL_DATASET_REGISTRY[0], {approverId:'test'});
+  assert.equal(result.eligible,false);
+  const reasons = result.blockingReasons.join(' ');
+  assert.match(reasons,/Checkpoint SHA-256/);
+  assert.match(reasons,/different model/);
+  assert.match(reasons,/positive held-out support/);
+  assert.match(reasons,/approved_for_training/);
+});
