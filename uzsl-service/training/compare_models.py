@@ -11,7 +11,7 @@ from backend.model import SignLanguageModel
 from backend.preprocess import Preprocess
 from .data import extract_examples
 from .intake import add_evidence_arguments, checked_inputs, save_private
-from .evidence import digest, infer_batched, verify_candidate, verify_reference
+from .evidence import digest, infer_batched, rejection_report, verify_candidate, verify_reference
 
 
 def class_metrics(y_true, y_pred, labels):
@@ -52,7 +52,59 @@ def predict(checkpoint, class_count, features):
     model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True), strict=True)
     with torch.inference_mode():
         logits = infer_batched(model, features)
-        return logits.argmax(dim=1).tolist()
+        return logits
+
+
+def compare(prepared, legacy_checkpoint: Path, expanded_checkpoint: Path):
+    expanded_labels = [item["id"] for item in prepared.model_classes["classes"]]
+    verify_reference(legacy_checkpoint, DEFAULT_SIGNS)
+    verify_candidate(expanded_checkpoint, prepared)
+    participants = prepared.participants
+    raw_x, y_indices, _ = extract_examples(prepared.examples_for("test"), expanded_labels, MAX_LEN)
+    if len(raw_x) == 0:
+        raise SystemExit("The held-out test participant group contains no sign segments")
+    preprocess = Preprocess(MAX_LEN).cpu().eval()
+    with torch.inference_mode():
+        features = torch.stack([preprocess(torch.from_numpy(sequence)) for sequence in raw_x])
+
+    legacy_indices = predict(legacy_checkpoint, len(DEFAULT_SIGNS), features).argmax(dim=1).tolist()
+    known_logits = predict(expanded_checkpoint, len(expanded_labels), features)
+    expanded_indices = known_logits.argmax(dim=1).tolist()
+    unknown_logits = None
+    if prepared.unknown_labels:
+        raw, _, _ = extract_examples(prepared.examples_for("test", unknown=True), prepared.unknown_labels)
+        with torch.inference_mode():
+            unknown_features = torch.stack([preprocess(torch.from_numpy(sequence)) for sequence in raw])
+        unknown_logits = predict(expanded_checkpoint, len(expanded_labels), unknown_features)
+    truth = [expanded_labels[index] for index in y_indices.tolist()]
+    legacy_predictions = [DEFAULT_SIGNS[index] for index in legacy_indices]
+    expanded_predictions = [expanded_labels[index] for index in expanded_indices]
+
+    # Compare like-for-like on the legacy classes, then report the expanded model on all classes.
+    shared = [(actual, old, new) for actual, old, new in zip(truth, legacy_predictions, expanded_predictions)
+              if actual in DEFAULT_SIGNS]
+    novel = [(a, b) for a, b in zip(truth, expanded_predictions) if a not in DEFAULT_SIGNS]
+    return {
+        "openSet": rejection_report(known_logits, unknown_logits),
+        "newClassesOnly": class_metrics([x[0] for x in novel], [x[1] for x in novel],
+                                        expanded_labels[len(DEFAULT_SIGNS):]) if novel else None,
+        "seed": prepared.integrity["splits"]["seed"],
+        "datasetSha256": prepared.integrity["contentHashes"]["datasetSha256"],
+        "integrityManifestSha256": prepared.integrity["manifestSha256"],
+        "legacyCheckpointSha256": digest(legacy_checkpoint),
+        "expandedCheckpointSha256": digest(expanded_checkpoint),
+        "testParticipants": participants["test"],
+        "testSequences": len(truth),
+        "legacyClassOrder": DEFAULT_SIGNS,
+        "expandedClassOrder": expanded_labels,
+        "commonLegacyClasses": {
+            "legacyModel": class_metrics([x[0] for x in shared], [x[1] for x in shared], DEFAULT_SIGNS),
+            "expandedModel": class_metrics([x[0] for x in shared], [x[2] for x in shared], DEFAULT_SIGNS),
+            "testSequences": len(shared),
+        },
+        "expandedModelAllClasses": class_metrics(truth, expanded_predictions, expanded_labels),
+        "note": "Same participant-held-out examples and preprocessing. Legacy-vs-expanded comparison is on shared legacy classes; new-class performance is reported separately.",
+    }
 
 
 def main():
@@ -66,47 +118,7 @@ def main():
     add_evidence_arguments(parser)
     args = parser.parse_args()
     prepared = checked_inputs(args)
-    expanded_labels = [item["id"] for item in prepared.model_classes["classes"]]
-    verify_reference(args.legacy_checkpoint, DEFAULT_SIGNS)
-    verify_candidate(args.expanded_checkpoint, prepared)
-    participants = prepared.participants
-    raw_x, y_indices, _ = extract_examples(prepared.examples_for("test"), expanded_labels, MAX_LEN)
-    if len(raw_x) == 0:
-        raise SystemExit("The held-out test participant group contains no sign segments")
-    preprocess = Preprocess(MAX_LEN).cpu().eval()
-    with torch.inference_mode():
-        features = torch.stack([preprocess(torch.from_numpy(sequence)) for sequence in raw_x])
-
-    legacy_indices = predict(args.legacy_checkpoint, len(DEFAULT_SIGNS), features)
-    expanded_indices = predict(args.expanded_checkpoint, len(expanded_labels), features)
-    truth = [expanded_labels[index] for index in y_indices.tolist()]
-    legacy_predictions = [DEFAULT_SIGNS[index] for index in legacy_indices]
-    expanded_predictions = [expanded_labels[index] for index in expanded_indices]
-
-    # Compare like-for-like on the legacy classes, then report the expanded model on all classes.
-    shared = [(actual, old, new) for actual, old, new in zip(truth, legacy_predictions, expanded_predictions)
-              if actual in DEFAULT_SIGNS]
-    novel = [(a, b) for a, b in zip(truth, expanded_predictions) if a not in DEFAULT_SIGNS]
-    report = {
-        "newClassesOnly": class_metrics([x[0] for x in novel], [x[1] for x in novel],
-                                        expanded_labels[len(DEFAULT_SIGNS):]) if novel else None,
-        "seed": args.seed,
-        "datasetSha256": prepared.integrity["contentHashes"]["datasetSha256"],
-        "integrityManifestSha256": prepared.integrity["manifestSha256"],
-        "legacyCheckpointSha256": digest(args.legacy_checkpoint),
-        "expandedCheckpointSha256": digest(args.expanded_checkpoint),
-        "testParticipants": participants["test"],
-        "testSequences": len(truth),
-        "legacyClassOrder": DEFAULT_SIGNS,
-        "expandedClassOrder": expanded_labels,
-        "commonLegacyClasses": {
-            "legacyModel": class_metrics([x[0] for x in shared], [x[1] for x in shared], DEFAULT_SIGNS),
-            "expandedModel": class_metrics([x[0] for x in shared], [x[2] for x in shared], DEFAULT_SIGNS),
-            "testSequences": len(shared),
-        },
-        "expandedModelAllClasses": class_metrics(truth, expanded_predictions, expanded_labels),
-        "note": "Same participant-held-out examples and preprocessing. Legacy-vs-expanded comparison is on shared legacy classes; new-class performance is reported separately.",
-    }
+    report = compare(prepared, args.legacy_checkpoint, args.expanded_checkpoint)
     save_private(args.output, report)
     print(f"Wrote old/new checkpoint comparison: {args.output}")
 

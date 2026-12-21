@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import io
 import json
 import os
 import tempfile
@@ -23,6 +24,7 @@ from backend.config import (
 )
 from backend.model import SignLanguageModel
 from backend.preprocess import Preprocess
+from backend.release import verify_release
 
 ROOT = Path(__file__).resolve().parents[1]
 WEIGHTS = ROOT / 'model' / 'best_model.pth'
@@ -94,41 +96,12 @@ def _load_model_bundle():
         path = ensure_model()
         return path, DEFAULT_SIGNS, "baseline-50"
 
-    bundle = Path(bundle_value).expanduser().resolve()
-    checkpoint = bundle / "best_model.pth"
-    classes_path = bundle / "classes.json"
-    config_path = bundle / "config.json"
-    if not all(path.is_file() for path in (checkpoint, classes_path, config_path)):
-        raise RuntimeError("SIGNAL_MODEL_DIR must contain best_model.pth, classes.json, and config.json")
-    try:
-        manifest = json.loads(classes_path.read_text(encoding="utf-8"))
-        config = json.loads(config_path.read_text(encoding="utf-8"))
-        labels = [item["id"] for item in manifest["classes"]]
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise RuntimeError(f"Expanded model bundle metadata is invalid: {exc}") from exc
-    if (manifest.get("schema") != "signal.uzsl.class-manifest"
-            or manifest.get("schemaVersion") != 1 or manifest.get("language") != "uzsl"
-            or not manifest.get("reviewedBy")):
-        raise RuntimeError("Expanded model class manifest is not reviewed UzSL schema v1")
-    for item in manifest.get("classes", []):
-        if not isinstance(item, dict) or not item.get("reviewedBy"):
-            raise RuntimeError("Every expanded model class must identify its reviewer")
-        if (item.get("id") not in DEFAULT_SIGNS
-                and (item.get("reviewStatus") != "approved" or not item.get("description"))):
-            raise RuntimeError("Every new model class must be approved and include its reviewed description")
-    if len(labels) <= NUM_CLASSES or len(labels) != len(set(labels)) or labels[:NUM_CLASSES] != DEFAULT_SIGNS:
-        raise RuntimeError("Expanded model must preserve all 50 production class IDs in their original order")
-    if config.get("modelVersion") != "expanded" or config.get("labels") != labels:
-        raise RuntimeError("Expanded model version or class order does not match classes.json")
-    expected_shape = {
-        "sequenceFrames": MAX_LEN, "rawVectorSize": 1662,
-        "preprocessedChannels": CHANNELS, "modelDim": MODEL_DIM,
-    }
-    if any(config.get(key) != value for key, value in expected_shape.items()):
-        raise RuntimeError("Expanded model feature/model configuration is incompatible")
-    if _sha256(checkpoint) != str(config.get("checkpointSHA256", "")).lower():
-        raise RuntimeError("Expanded model checkpoint SHA-256 does not match config.json")
-    return checkpoint, labels, str(config.get("modelVersion"))
+    pin = os.getenv("SIGNAL_APPROVED_RELEASE_SHA256", "").strip()
+    weights, labels = verify_release(
+        Path(bundle_value).expanduser().resolve(), pin, BASELINE_SHA256, MAX_CHECKPOINT_BYTES,
+    )
+    # Deserialize the same verified bytes even if a file is replaced on disk.
+    return io.BytesIO(weights), labels, "expanded"
 
 
 @asynccontextmanager
@@ -138,6 +111,7 @@ async def lifespan(_app: FastAPI):
     torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
     model = SignLanguageModel(MAX_LEN, CHANNELS, len(active_signs), MODEL_DIM)
     model.load_state_dict(torch.load(checkpoint, map_location=device, weights_only=True), strict=True)
+    del checkpoint
     model.to(device).eval()
     preprocess = Preprocess(MAX_LEN).to(device)
     inference_semaphore = asyncio.Semaphore(MAX_PARALLEL_INFERENCES)
