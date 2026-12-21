@@ -7,12 +7,14 @@ import argparse
 import hashlib
 import io
 import json
-import zipfile
 from pathlib import Path
 
 import onnx
 import torch
-from onnx import external_data_helper
+if __package__:
+    from .external_graph import externalize
+else:
+    from external_graph import externalize
 from torch import nn
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -67,31 +69,7 @@ def build_graph(network, raw):
                       do_constant_folding=False, input_names=["motion"], output_names=["logits"])
     graph = onnx.load_model_from_string(output.getvalue())
     onnx.checker.check_model(graph)
-    # The pinned archive stores each parameter uncompressed. Reference the original
-    # bytes directly. The browser cannot deserialize or execute a Python checkpoint.
-    ranges = []
-    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-        for entry in archive.infolist():
-            if "/data/" not in entry.filename or entry.compress_type != zipfile.ZIP_STORED:
-                continue
-            header = entry.header_offset
-            name_len = int.from_bytes(raw[header + 26:header + 28], "little")
-            extra_len = int.from_bytes(raw[header + 28:header + 30], "little")
-            start = header + 30 + name_len + extra_len
-            ranges.append((start, start + entry.file_size))
-    for tensor in graph.graph.initializer:
-        blob = tensor.raw_data
-        # The recurrent parameters may be views into one shared storage.
-        offset = next((pos for start, end in ranges
-                       if (pos := raw.find(blob, start, end)) >= 0), -1)
-        if not blob or offset < 0:
-            raise ValueError(f"Unexpected initializer: {tensor.name}")
-        external_data_helper.set_external_data(tensor, "sign_model.pth", offset, len(blob))
-        tensor.ClearField("raw_data")
-    result = graph.SerializeToString()
-    if len(result) > 100_000:
-        raise ValueError("Unexpected size for graph without weights")
-    return result
+    return externalize(graph, raw, "sign_model.pth")
 
 
 def main():

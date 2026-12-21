@@ -1,6 +1,6 @@
 import * as tf from '@tensorflow/tfjs';
 import '@tensorflow/tfjs-backend-webgl';
-import * as ort from 'onnxruntime-web';
+import * as ort from 'onnxruntime-web/wasm';
 import type {
   PretrainedModelConfig,
   LoadedModel,
@@ -10,7 +10,7 @@ import type {
   ModelOutputConfig,
 } from '../types/pretrainedModels';
 
-ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.14.0/dist/';
+ort.env.wasm.numThreads = 1;
 
 class ModelLoaderService {
   private loadedModels = new Map<string, LoadedModel>();

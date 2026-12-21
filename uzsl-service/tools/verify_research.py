@@ -5,11 +5,16 @@ import json
 from pathlib import Path
 
 import numpy as np
-import onnx
-import onnxruntime as ort
+if __package__:
+    from .external_graph import inspect_graph
+else:
+    from external_graph import inspect_graph
 import torch
 
-from export_research import ROOT, URL, DIGEST, SIZE, verified_model
+if __package__:
+    from .export_research import ROOT, URL, DIGEST, SIZE, verified_model
+else:
+    from export_research import ROOT, URL, DIGEST, SIZE, verified_model
 
 
 def verify(checkpoint):
@@ -19,19 +24,7 @@ def verify(checkpoint):
     graph = (ROOT / 'public/research/uzsl.graph').read_bytes()
     assert spec == dict(url=URL, sha256=DIGEST, bytes=SIZE, labels=names,
                         graphSha256=hashlib.sha256(graph).hexdigest())
-    network = onnx.load_model_from_string(graph)
-    assert len(graph) < 100_000 and network.graph.initializer
-    for parameter in network.graph.initializer:
-        assert not parameter.raw_data and parameter.data_location == onnx.TensorProto.EXTERNAL
-        fields = {item.key: item.value for item in parameter.external_data}
-        assert fields["location"] == "sign_model.pth"
-        start, size = int(fields["offset"]), int(fields["length"])
-        assert start >= 0 and size > 0 and start + size <= SIZE
-        parameter.raw_data = raw[start:start+size]
-        parameter.data_location = onnx.TensorProto.DEFAULT
-        del parameter.external_data[:]
-    onnx.checker.check_model(network)
-    runtime = ort.InferenceSession(network.SerializeToString(), providers=["CPUExecutionProvider"])
+    runtime = inspect_graph(graph, raw, "sign_model.pth")
     errors = []
     with torch.inference_mode():
         for seed in range(5):
