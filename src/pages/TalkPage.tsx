@@ -18,7 +18,7 @@ import {
   type UzslRecognitionMode,
   type RecognizedUzslGesture,
 } from '../services/uzslGestureHistory';
-import { modelLoaderService } from '../services/modelLoader';
+import type { LoadedModel } from '../types/pretrainedModels';
 import {
   modelRegistry,
   getModelsForLanguage,
@@ -76,6 +76,7 @@ export function TalkPage() {
   const [uzslCandidate, setUzslCandidate] = useState<{ prediction: string; confidence: number } | null>(null);
   const [uzslAwaitingRelease, setUzslAwaitingRelease] = useState(() => uzslGestureHistory.requiresReleaseAfterClear());
 
+  const loadedModelRef = useRef<LoadedModel>();
   const [pretrainedModelId, setPretrainedModelId] = useState<string | null>(() => {
     try {
       return localStorage.getItem('signal-pretrained-model');
@@ -197,7 +198,7 @@ export function TalkPage() {
   // Load/unload pretrained model
   useEffect(() => {
     let mounted = true;
-    let currentModelId: string | null = null;
+    let currentModel: LoadedModel | undefined;
 
     const loadModel = async () => {
       if (!pretrainedModelId) {
@@ -223,12 +224,15 @@ export function TalkPage() {
       setPretrainedModelError(null);
 
       try {
+        const { modelLoaderService } = await import('../services/modelLoader');
+        if (!mounted) return;
         const loaded = await modelLoaderService.loadModel(modelConfig);
         if (!mounted) {
           await loaded.dispose();
           return;
         }
-        currentModelId = pretrainedModelId;
+        currentModel = loaded;
+        loadedModelRef.current = loaded;
         setPretrainedModelState('ready');
       } catch (error) {
         if (!mounted) return;
@@ -241,8 +245,9 @@ export function TalkPage() {
 
     return () => {
       mounted = false;
-      if (currentModelId) {
-        modelLoaderService.unloadModel(currentModelId);
+      if (currentModel) {
+        loadedModelRef.current = undefined;
+        void currentModel.dispose();
       }
     };
   }, [pretrainedModelId]);
@@ -254,8 +259,8 @@ export function TalkPage() {
     const modelConfig = modelRegistry.getModel(pretrainedModelId);
     if (!modelConfig) return;
 
-    const loadedModel = modelLoaderService.getLoadedModel(pretrainedModelId);
-    if (!loadedModel) return;
+    const loadedModel = loadedModelRef.current;
+    if (!loadedModel || loadedModel.config.id !== pretrainedModelId) return;
 
     let frameId: number;
     let lastPredictionTime = 0;

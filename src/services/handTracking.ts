@@ -78,6 +78,8 @@ class HandTrackingService {
   private frameId: number | null = null;
   private isRunning = false;
   private isSending = false;
+  private generation = 0;
+  private sendingGeneration = -1;
   private frameCount = 0;
   private fpsUpdateTime = 0;
 
@@ -150,6 +152,9 @@ class HandTrackingService {
   }
 
   private onResults(results: any) {
+    // MediaPipe can finish after a route change. Never deliver a prior camera
+    // session's landmarks to the next signer or schedule a second render loop.
+    if (!this.isRunning || this.generation !== this.sendingGeneration) return;
     const now = performance.now();
     this.frameCount++;
 
@@ -225,25 +230,28 @@ class HandTrackingService {
   }
 
   async start(videoElement: HTMLVideoElement): Promise<boolean> {
+    this.stop();
+    const generation = this.generation;
     if (!this.holistic) {
       const initialized = await this.initialize();
-      if (!initialized) return false;
+      if (!initialized || this.generation !== generation) return false;
     }
 
     try {
-      this.stop();
       this.video = videoElement;
       this.isRunning = true;
       this.state.state = 'tracking';
       this.state.error = null;
       this.notify();
       const processFrame = async () => {
-        if (!this.isRunning || !this.video || !this.holistic) return;
+        if (generation !== this.generation || !this.isRunning || !this.video || !this.holistic) return;
         if (this.video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !this.isSending) {
           this.isSending = true;
+          this.sendingGeneration = generation;
           try {
             await this.holistic.send({ image: this.video });
           } catch (error) {
+            if (generation !== this.generation) return;
             this.state.error = error instanceof Error ? error.message : 'Hand tracking failed';
             this.state.state = 'error';
             this.isRunning = false;
@@ -252,7 +260,7 @@ class HandTrackingService {
             this.isSending = false;
           }
         }
-        if (this.isRunning)
+        if (generation === this.generation && this.isRunning)
           this.frameId = requestAnimationFrame(() => {
             void processFrame();
           });
@@ -270,6 +278,9 @@ class HandTrackingService {
   }
 
   stop() {
+    ++this.generation;
+    this.frameCount = 0;
+    this.fpsUpdateTime = performance.now();
     this.isRunning = false;
     if (this.frameId !== null) cancelAnimationFrame(this.frameId);
     this.frameId = null;
