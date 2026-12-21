@@ -11,6 +11,11 @@ import { recognizeGesture, LandmarkSequence, DEFAULT_CONFIG } from '../services/
 import { showSuccess, showError, showInfo } from '../components/Toaster';
 import { PERSONAL_LANGUAGE_CODE, SIGN_LANGUAGES } from '../data/signLanguages';
 import { UZSL_LABELS, uzslInferenceService, type UzslModelState } from '../services/uzslInference';
+import {
+  uzslGestureHistory,
+  type UzslRecognitionMode,
+  type RecognizedUzslGesture,
+} from '../services/uzslGestureHistory';
 import { modelLoaderService } from '../services/modelLoader';
 import {
   modelRegistry,
@@ -54,6 +59,21 @@ const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
   });
   const [uzslModelState, setUzslModelState] = useState<UzslModelState>('disconnected');
   const [uzslModelDetail, setUzslModelDetail] = useState('');
+  const [recognizedGestures, setRecognizedGestures] = useState<RecognizedUzslGesture[]>(() =>
+    uzslGestureHistory.getHistory()
+  );
+  const [uzslGestureReady, setUzslGestureReady] = useState(() => uzslGestureHistory.isReady());
+  const [uzslRecognitionMode, setUzslRecognitionMode] = useState<UzslRecognitionMode>(() => {
+    try {
+      return localStorage.getItem('signal-uzsl-recognition-mode') === 'continuous-manual'
+        ? 'continuous-manual'
+        : 'isolated';
+    } catch {
+      return 'isolated';
+    }
+  });
+  const [uzslCandidate, setUzslCandidate] = useState<{ prediction: string; confidence: number } | null>(null);
+  const [uzslAwaitingRelease, setUzslAwaitingRelease] = useState(() => uzslGestureHistory.requiresReleaseAfterClear());
 
   const [pretrainedModelId, setPretrainedModelId] = useState<string | null>(() => {
     try {
@@ -71,6 +91,9 @@ const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
   >([]);
 
   const { signs, loadSigns } = useSignStore();
+  const recognizedSentence = uzslGestureHistory.getSentence(
+    (prediction) => UZSL_LABELS[prediction] || prediction.replace(/_/g, ' ')
+  );
 
   useEffect(() => {
     void loadSigns();
@@ -80,18 +103,16 @@ const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
     const unsubscribeState = uzslInferenceService.subscribe((state, detail) => {
       setUzslModelState(state);
       setUzslModelDetail(detail || '');
+      if (state !== 'ready') {
+        setUzslCandidate(uzslGestureHistory.resetPending());
+      }
     });
     const unsubscribePrediction = uzslInferenceService.onPrediction((result) => {
-      if (!result.prediction) return;
-      const text = UZSL_LABELS[result.prediction] || result.prediction.replace(/_/g, ' ');
-      const confidence = result.confidence ?? 0;
-      setRecognitionResult({
-        text,
-        confidence: confidence >= 0.65 ? 'high' : 'low',
-        signId: null,
-        meaning: text,
-        confidenceScore: confidence,
-      });
+      const update = uzslGestureHistory.observe(result);
+      setUzslGestureReady(update.ready);
+      setUzslCandidate(update.candidate);
+      setUzslAwaitingRelease(update.awaitingRelease);
+      if (update.accepted) setRecognizedGestures(uzslGestureHistory.getHistory());
     });
     return () => {
       unsubscribeState();
@@ -99,6 +120,13 @@ const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
       uzslInferenceService.disconnect();
     };
   }, []);
+
+  useEffect(() => {
+    uzslGestureHistory.setMode(uzslRecognitionMode);
+    setUzslGestureReady(uzslGestureHistory.isReady());
+    setUzslCandidate(uzslGestureHistory.getCandidate());
+    setUzslAwaitingRelease(uzslGestureHistory.requiresReleaseAfterClear());
+  }, [uzslRecognitionMode]);
 
   useEffect(() => {
     if (activeLanguageCode === 'uzsl') uzslInferenceService.connect();
@@ -447,6 +475,38 @@ const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
     }
   };
 
+  const undoRecognizedGesture = () => {
+    setRecognizedGestures(uzslGestureHistory.undoLast());
+  };
+
+  const clearRecognizedSentence = () => {
+    setRecognizedGestures(uzslGestureHistory.clear());
+    setUzslCandidate(uzslGestureHistory.getCandidate());
+    setUzslAwaitingRelease(uzslGestureHistory.requiresReleaseAfterClear());
+    setUzslGestureReady(uzslGestureHistory.isReady());
+  };
+
+  const acceptUzslCandidate = () => {
+    const accepted = uzslGestureHistory.acceptCandidate();
+    if (!accepted) return;
+    setRecognizedGestures(uzslGestureHistory.getHistory());
+    setUzslCandidate(uzslGestureHistory.getCandidate());
+  };
+
+  const removeRecognizedGesture = (id: number) => {
+    setRecognizedGestures(uzslGestureHistory.remove(id));
+  };
+
+  const copyRecognizedSentence = async () => {
+    if (!recognizedSentence) return;
+    try {
+      await navigator.clipboard.writeText(recognizedSentence);
+      showSuccess('Tanish jumla nusxalandi');
+    } catch {
+      showError('Nusxa olish bloklandi. Jumla matnini belgilang va Ctrl+C bosing.');
+    }
+  };
+
   // Reject recognition
   const rejectRecognition = () => {
     setRecognitionResult(null);
@@ -776,9 +836,11 @@ const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
                 </span>
               </div>
               <p className="text-caption text-white/65 flex-1 min-w-[200px]">
-                <strong>Qanday ishlatish:</strong> Ikkala qo‘lni kameraga ko‘rsating → bitta
-                ishorani bajaring → qo‘llarni pastga tushiring. Tizim avtomatik tanib, natijani
-                chiqarib beradi.
+                {uzslRecognitionMode === 'isolated' ? (
+                  <><strong>Alohida ishoralar:</strong> Bitta ishorani bajaring va keyingi so‘z uchun ikkala qo‘lni kameradan tushirib, tayyor holatni kuting.</>
+                ) : (
+                  <><strong>Ketma-ket:</strong> Ishoralarni ko‘rsating; yangi so‘z chegarasini barqaror nomzod paydo bo‘lganda tugma bilan belgilang. Qo‘llarni tushirish shart emas. Avtomatik chegaralash hali tekshirilmagan.</>
+                )}
               </p>
             </>
           ) : pretrainedModelId && pretrainedModelState === 'ready' ? (
@@ -1113,6 +1175,141 @@ const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
               </button>
             </div>
           </div>
+        </section>
+      )}
+
+      {activeLanguageCode === 'uzsl' && (
+        <section className="card p-4 sm:p-5" aria-labelledby="uzsl-sentence-heading">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 id="uzsl-sentence-heading" className="font-display font-bold text-heading-md">
+                  Tanish jumla
+                </h2>
+                <span className="badge badge-outline">{recognizedGestures.length} ta ishora</span>
+                <label className="text-caption text-white/70">
+                  <span className="sr-only">UzSL tanish rejimi</span>
+                  <select
+                    className="input w-auto px-3 py-2 text-caption"
+                    value={uzslRecognitionMode}
+                    onChange={(event) => {
+                      const mode = event.target.value as UzslRecognitionMode;
+                      setUzslRecognitionMode(mode);
+                      try { localStorage.setItem('signal-uzsl-recognition-mode', mode); } catch {}
+                    }}
+                    aria-label="UzSL tanish rejimi"
+                  >
+                    <option value="isolated">Alohida ishoralar</option>
+                    <option value="continuous-manual">Ketma-ket · chegarani men belgilayman</option>
+                  </select>
+                </label>
+                {uzslRecognitionMode === 'isolated' && (
+                  <span className={`badge ${uzslGestureReady ? 'badge-lime' : 'badge-yellow'}`}>
+                    {uzslGestureReady ? 'Keyingi ishoraga tayyor' : 'Ishorani yakunlang'}
+                  </span>
+                )}
+              </div>
+              <p
+                className="mt-3 min-h-14 break-words rounded-xl border border-white/10 bg-white/[0.03] p-3 font-display text-heading-sm text-white/90 sm:text-heading-md"
+                aria-live="polite"
+                aria-atomic="true"
+              >
+                {recognizedSentence || 'Tanish so‘zlar ketma-ketligi shu yerda ko‘rinadi.'}
+              </p>
+              <p className="mt-2 text-caption text-white/50">
+                {uzslRecognitionMode === 'isolated'
+                  ? 'Alohida rejim har bir ishora uchun qo‘llar ko‘rinmay qolganini kutadi.'
+                  : 'Model nomzodni ko‘rsatadi; “So‘zni qo‘shish”ni bosib, ishoralar orasidagi chegarani o‘zingiz belgilang. Avtomatik chegaralash hali tekshirilmagan.'}
+              </p>
+              {uzslRecognitionMode === 'continuous-manual' && (
+                <div className="mt-3 flex flex-wrap items-center gap-3">
+                  <p className="text-caption text-white/65" aria-live="polite">
+                    {uzslAwaitingRelease
+                      ? 'Yangi jumla uchun qo‘llarni qisqa tushirib, yangi ketma-ketlikni boshlang.'
+                      : uzslCandidate
+                      ? `Nomzod: ${UZSL_LABELS[uzslCandidate.prediction] || uzslCandidate.prediction.replace(/_/g, ' ')} · ${Math.round(uzslCandidate.confidence * 100)}%`
+                      : 'Barqaror nomzod kutilmoqda…'}
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-accent btn-sm"
+                    onClick={acceptUzslCandidate}
+                    disabled={!uzslCandidate}
+                  >
+                    So‘zni qo‘shish · yangi chegara
+                  </button>
+                </div>
+              )}
+            </div>
+            <div className="flex shrink-0 flex-wrap gap-2">
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={undoRecognizedGesture}
+                disabled={recognizedGestures.length === 0}
+                aria-label="Oxirgi tanilgan ishorani bekor qilish"
+              >
+                Undo
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={clearRecognizedSentence}
+                disabled={recognizedGestures.length === 0 && !uzslCandidate}
+              >
+                Yangi jumla
+              </button>
+              <button
+                type="button"
+                className="btn btn-accent btn-sm"
+                onClick={copyRecognizedSentence}
+                disabled={!recognizedSentence}
+              >
+                Jumlani nusxalash
+              </button>
+            </div>
+          </div>
+
+          <h3 className="mt-5 text-caption font-semibold uppercase tracking-wide text-white/55">
+            Oxirgi tanilgan ishoralar
+          </h3>
+          {recognizedGestures.length === 0 ? (
+            <p className="mt-2 text-caption text-white/45">Hali tanilgan ishora yo‘q.</p>
+          ) : (
+            <ol className="mt-2 max-h-64 space-y-2 overflow-y-auto" aria-label="Tanish tarixi">
+              {[...recognizedGestures].reverse().map((gesture, index) => (
+                <li
+                  key={gesture.id}
+                  className={`flex min-w-0 items-center gap-3 rounded-xl border p-3 ${index === 0 ? 'animate-slide-up border-lime/40 bg-lime/10' : 'border-white/10 bg-white/[0.02]'}`}
+                >
+                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white/10 font-mono text-micro text-white/70">
+                    {gesture.ordinal}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate font-medium text-white/90">
+                    {UZSL_LABELS[gesture.prediction] || gesture.prediction.replace(/_/g, ' ')}
+                  </span>
+                  <span className="shrink-0 text-right font-mono text-micro text-white/50">
+                    <span className="block">
+                      {new Date(gesture.recognizedAt).toLocaleTimeString('uz-UZ', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                      })}
+                    </span>
+                    <span className="block">{Math.round(gesture.confidence * 100)}%</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm shrink-0"
+                    onClick={() => removeRecognizedGesture(gesture.id)}
+                    aria-label={`${UZSL_LABELS[gesture.prediction] || gesture.prediction} so‘zini o‘chirish`}
+                  >
+                    O‘chirish
+                  </button>
+                </li>
+              ))}
+            </ol>
+          )}
         </section>
       )}
 

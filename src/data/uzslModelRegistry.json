@@ -1,0 +1,20 @@
+[
+  {
+    "modelId": "uzsl-baseline-50",
+    "modelVersion": "baseline-50-v1",
+    "parentModelId": null,
+    "architecture": "uzslr-isolated-dynamic",
+    "datasetVersion": "external-upstream-not-in-checkout",
+    "trainingConfigId": "upstream-50-class-baseline",
+    "classManifest": [],
+    "numClasses": 50,
+    "inputFeatureSchema": "mediapipe-holistic-1662-to-32x708-v1",
+    "sequenceLength": 32,
+    "checkpointSha256": "af1880b34f2fd06d31159c4aa3ed753031961f06a5523da7972c7576c8e49065",
+    "evaluationReport": null,
+    "compatibilityStatus": "compatible",
+    "approvalStatus": "approved",
+    "isImmutableBaseline": true,
+    "createdAt": "2026-12-08T00:00:00Z"
+  }
+]

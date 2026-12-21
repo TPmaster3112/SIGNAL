@@ -5,7 +5,10 @@ import { InteractiveDotGrid } from './InteractiveDotGrid';
 const navigation = [
   { path: '/talk', label: 'Muloqot' },
   { path: '/dictionary', label: 'UzSL Lug‘at' },
+  { path: '/expansion', label: 'Kengaytirish' },
+  { path: '/model-lab', label: 'Model Lab' },
   { path: '/learn', label: 'UzSL O‘rganish' },
+  { path: '/uzsl-data', label: 'UzSL ma’lumot yig‘ish' },
   { path: '/settings', label: 'Sozlamalar' },
 ];
 

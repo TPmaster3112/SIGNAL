@@ -1,0 +1,365 @@
+{
+  "schema": "signal.uzsl.class-manifest",
+  "schemaVersion": 1,
+  "language": "uzsl",
+  "modelVersion": "baseline-50-v1",
+  "reviewedBy": "uzslr-isolated-dynamic-baseline",
+  "baselineCheckpointSha256": "af1880b34f2fd06d31159c4aa3ed753031961f06a5523da7972c7576c8e49065",
+  "preprocessingContract": {
+    "rawVectorSize": 1662,
+    "sequenceFrames": 32,
+    "channels": 708
+  },
+  "classes": [
+    {
+      "id": "assalomu_alaykum",
+      "gloss": "assalomu_alaykum",
+      "outputIndex": 0,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "bahor",
+      "gloss": "bahor",
+      "outputIndex": 1,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "birga",
+      "gloss": "birga",
+      "outputIndex": 2,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "bo'sh",
+      "gloss": "bo'sh",
+      "outputIndex": 3,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "bosh_kiyim",
+      "gloss": "bosh_kiyim",
+      "outputIndex": 4,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "boshlanishi",
+      "gloss": "boshlanishi",
+      "outputIndex": 5,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "bozor",
+      "gloss": "bozor",
+      "outputIndex": 6,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "eshik",
+      "gloss": "eshik",
+      "outputIndex": 7,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "futbol",
+      "gloss": "futbol",
+      "outputIndex": 8,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "iltimos",
+      "gloss": "iltimos",
+      "outputIndex": 9,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "internet",
+      "gloss": "internet",
+      "outputIndex": 10,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "javob",
+      "gloss": "javob",
+      "outputIndex": 11,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "jismoniy_tarbiya",
+      "gloss": "jismoniy_tarbiya",
+      "outputIndex": 12,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "karam",
+      "gloss": "karam",
+      "outputIndex": 13,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "kartoshka",
+      "gloss": "kartoshka",
+      "outputIndex": 14,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "kichik",
+      "gloss": "kichik",
+      "outputIndex": 15,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "kitob",
+      "gloss": "kitob",
+      "outputIndex": 16,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "ko'prik",
+      "gloss": "ko'prik",
+      "outputIndex": 17,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "likopcha",
+      "gloss": "likopcha",
+      "outputIndex": 18,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "maktab",
+      "gloss": "maktab",
+      "outputIndex": 19,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "mehmonxona",
+      "gloss": "mehmonxona",
+      "outputIndex": 20,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "mehribon",
+      "gloss": "mehribon",
+      "outputIndex": 21,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "metro",
+      "gloss": "metro",
+      "outputIndex": 22,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "musiqa",
+      "gloss": "musiqa",
+      "outputIndex": 23,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "o'simlik_yog'i",
+      "gloss": "o'simlik_yog'i",
+      "outputIndex": 24,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "o'ynash",
+      "gloss": "o'ynash",
+      "outputIndex": 25,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "ochish",
+      "gloss": "ochish",
+      "outputIndex": 26,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "ot",
+      "gloss": "ot",
+      "outputIndex": 27,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "ovqat_tayyorlash",
+      "gloss": "ovqat_tayyorlash",
+      "outputIndex": 28,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "oxiri",
+      "gloss": "oxiri",
+      "outputIndex": 29,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "poezd",
+      "gloss": "poezd",
+      "outputIndex": 30,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "pomidor",
+      "gloss": "pomidor",
+      "outputIndex": 31,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "qidirish",
+      "gloss": "qidirish",
+      "outputIndex": 32,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "qish",
+      "gloss": "qish",
+      "outputIndex": 33,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "qo'ziqorin",
+      "gloss": "qo'ziqorin",
+      "outputIndex": 34,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "qor",
+      "gloss": "qor",
+      "outputIndex": 35,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "qorong'i",
+      "gloss": "qorong'i",
+      "outputIndex": 36,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "quyon",
+      "gloss": "quyon",
+      "outputIndex": 37,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "restoran",
+      "gloss": "restoran",
+      "outputIndex": 38,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "sariyog'",
+      "gloss": "sariyog'",
+      "outputIndex": 39,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "shokolad",
+      "gloss": "shokolad",
+      "outputIndex": 40,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "sovun",
+      "gloss": "sovun",
+      "outputIndex": 41,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "stakan",
+      "gloss": "stakan",
+      "outputIndex": 42,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "televizor",
+      "gloss": "televizor",
+      "outputIndex": 43,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "tosh",
+      "gloss": "tosh",
+      "outputIndex": 44,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "toza",
+      "gloss": "toza",
+      "outputIndex": 45,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "turish",
+      "gloss": "turish",
+      "outputIndex": 46,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "yomg'ir",
+      "gloss": "yomg'ir",
+      "outputIndex": 47,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "yopish",
+      "gloss": "yopish",
+      "outputIndex": 48,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    },
+    {
+      "id": "yordam_berish",
+      "gloss": "yordam_berish",
+      "outputIndex": 49,
+      "reviewedBy": "uzslr-isolated-dynamic-baseline",
+      "reviewStatus": "approved"
+    }
+  ]
+}

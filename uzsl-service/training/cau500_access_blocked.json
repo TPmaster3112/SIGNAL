@@ -1,0 +1,82 @@
+{
+  "schema": "signal.uzsl.dataset-access-block",
+  "schemaVersion": 1,
+  "checkedAt": "2026-12-10",
+  "workspace": "/home/tpmaster3112/Документы/ChatGPT/signspeak-uz 2/SIGNAL",
+  "gitHead": "94cc2a6f167299e0c6e810b6a8f2bd13db969e3b",
+  "v7PresentLocally": true,
+  "v7PresentOnOriginMain": false,
+  "datasetObtained": false,
+  "samplesImported": 0,
+  "trainingStarted": false,
+  "experimentalModelTrained": false,
+  "heldOutParticipantEvaluation": null,
+  "productionCheckpointSha256": "af1880b34f2fd06d31159c4aa3ed753031961f06a5523da7972c7576c8e49065",
+  "productionClasses": 50,
+  "productionUnchanged": true,
+  "counts": {
+    "claimedSourceClasses": null,
+    "publishedSourceClassNames": 0,
+    "compatibleUzslClasses": 0,
+    "exactVerifiedMatches": 0,
+    "potentialSynonymMatches": 0,
+    "regionalVariantMatches": 0,
+    "ambiguousMappings": 0,
+    "signalConceptsWithoutSourceData": 1410,
+    "newTrainableClasses": 0
+  },
+  "sources": [
+    {
+      "sourceId": "cau-ist-2026-proprietary-500",
+      "doi": "10.5281/zenodo.22840569",
+      "articleUrl": "https://www.ist-journal.uz/index.php/IST/article/view/1202",
+      "zenodoRecord": "https://zenodo.org/records/22840569",
+      "depositFiles": ["IST-2026-01202.pdf"],
+      "datasetFileAttached": false,
+      "articleLicense": "cc-by-4.0",
+      "datasetLicense": null,
+      "datasetReleased": false,
+      "manuscriptStatement": "The dataset is proprietary to the project team and is not released with this manuscript."
+    },
+    {
+      "sourceId": "cau-signly-2026-companion-500",
+      "doi": "10.5281/zenodo.22814776",
+      "articleUrl": "https://reandpub.uz/konferensiya/en/article/view/598",
+      "zenodoRecord": "https://zenodo.org/records/22814776",
+      "depositFiles": ["Jasurbek Ergashev, Munira Rakhmatova, Mukhtor Eshimov.pdf"],
+      "datasetFileAttached": false,
+      "articleLicense": "cc-by-4.0",
+      "datasetLicense": null,
+      "datasetReleased": false,
+      "manuscriptStatement": "Cites a companion dataset of 500+ signs as reference [6]. The printed reference list ends at [5] and includes no dataset URL or attachment."
+    }
+  ],
+  "representationMismatch": {
+    "signal": {
+      "rawVectorSize": 1662,
+      "sequenceLength": 32,
+      "featureDimensions": 708,
+      "selectedLandmarks": 118,
+      "channelsPerLandmark": 6
+    },
+    "cauPaperClaim": {
+      "keypointsPerFrame": 130,
+      "coordinates": ["x", "y", "z"],
+      "maxTrainingLengthFrames": 384,
+      "indexMapPublished": false,
+      "participantSeparatedSplit": false
+    },
+    "scientificallyValidAdapter": false,
+    "adapterReason": "The paper does not publish which 130 MediaPipe indices are kept, the original 1662-value frames, timestamps, or signer IDs. A conversion to SIGNAL's (32, 708) contract cannot be derived from the article."
+  },
+  "blockers": [
+    "No downloadable landmark or video dataset is attached to either DOI, journal galley, or Zenodo record.",
+    "The IST manuscript explicitly says the 500+ class dataset is proprietary and not released.",
+    "Participant consent described in the paper authorizes the project team's academic use, not transfer to SIGNAL.",
+    "No class gloss list was published, so no SIGNAL ID can be mapped without inventing equivalences.",
+    "The claimed 130-point xyz sequences of up to about 384 frames are not the SIGNAL 1662-raw / 32x708 contract, and no index map was published.",
+    "The paper states the split was not signer-independent, which violates SIGNAL's participant-separated training rule.",
+    "No external training worker is configured, and local PyTorch training is prohibited on this machine.",
+    "Upstream akkomron/uzslr-isolated-dynamic still publishes code and the 50-class checkpoint family only. Its signer01-signer10 1662-d .npy corpus is a local path, not a file in the public repository, and the repository has no LICENSE."
+  ]
+}

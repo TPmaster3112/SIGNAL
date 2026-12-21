@@ -1,0 +1,13 @@
+{
+  "schema": "signal.uzsl.class-manifest",
+  "schemaVersion": 1,
+  "language": "uzsl",
+  "reviewedBy": "REPLACE_WITH_QUALIFIED_REVIEWER_ID",
+  "classes": [
+    {
+      "id": "example_class_id",
+      "gloss": "Replace with a reviewer-approved UzSL gloss",
+      "reviewedBy": "REPLACE_WITH_QUALIFIED_REVIEWER_ID"
+    }
+  ]
+}

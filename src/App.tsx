@@ -1,22 +1,52 @@
+import { Suspense, lazy } from 'react';
 import { HashRouter, Routes, Route, Link, Outlet } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { LandingPage } from './pages/LandingPage';
-import { TalkPage } from './pages/TalkPage';
-import { MySignsPage } from './pages/MySignsPage';
-import { QuickPhrasesPage } from './pages/QuickPhrasesPage';
-import { TrackingLabPage } from './pages/TrackingLabPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { EmergencyPage } from './pages/EmergencyPage';
-import { SignLanguagesPage } from './pages/SignLanguagesPage';
-import { PracticePage } from './pages/PracticePage';
-import { DictionaryPage } from './pages/DictionaryPage';
-import UzSLTrainingPage from './pages/UzSLTrainingPage';
 import { Toaster } from './components/Toaster';
+
+const TalkPage = lazy(() => import('./pages/TalkPage').then((m) => ({ default: m.TalkPage })));
+const MySignsPage = lazy(() => import('./pages/MySignsPage').then((m) => ({ default: m.MySignsPage })));
+const QuickPhrasesPage = lazy(() =>
+  import('./pages/QuickPhrasesPage').then((m) => ({ default: m.QuickPhrasesPage }))
+);
+const TrackingLabPage = lazy(() =>
+  import('./pages/TrackingLabPage').then((m) => ({ default: m.TrackingLabPage }))
+);
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const EmergencyPage = lazy(() =>
+  import('./pages/EmergencyPage').then((m) => ({ default: m.EmergencyPage }))
+);
+const SignLanguagesPage = lazy(() =>
+  import('./pages/SignLanguagesPage').then((m) => ({ default: m.SignLanguagesPage }))
+);
+const PracticePage = lazy(() =>
+  import('./pages/PracticePage').then((m) => ({ default: m.PracticePage }))
+);
+const DictionaryPage = lazy(() =>
+  import('./pages/DictionaryPage').then((m) => ({ default: m.DictionaryPage }))
+);
+const UzSLTrainingPage = lazy(() => import('./pages/UzSLTrainingPage'));
+const UzSLDataCollectionPage = lazy(() => import('./pages/UzSLDataCollectionPage'));
+const ExpansionDashboardPage = lazy(() => import('./pages/ExpansionDashboardPage'));
+const UzSLCollectionTasksPage = lazy(() => import('./pages/UzSLCollectionTasksPage'));
+const UzSLModelLabPage = lazy(() => import('./pages/UzSLModelLabPage'));
+
+function RouteLoadingFallback() {
+  return (
+    <div className="py-16 text-center text-sm text-white/55" role="status" aria-live="polite">
+      Sahifa yuklanmoqda...
+    </div>
+  );
+}
 
 function AppLayout() {
   return (
     <Layout>
-      <Outlet />
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <Outlet />
+      </Suspense>
     </Layout>
   );
 }
@@ -37,6 +67,10 @@ function App() {
           <Route path="/practice" element={<PracticePage />} />
           <Route path="/dictionary" element={<DictionaryPage />} />
           <Route path="/learn" element={<UzSLTrainingPage />} />
+          <Route path="/uzsl-data" element={<UzSLDataCollectionPage />} />
+          <Route path="/expansion" element={<ExpansionDashboardPage />} />
+          <Route path="/collection-tasks" element={<UzSLCollectionTasksPage />} />
+          <Route path="/model-lab" element={<UzSLModelLabPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Routes>

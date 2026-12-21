@@ -32,6 +32,9 @@ npm-debug.log*
 # Local data and recordings
 recordings/
 uploads/
+uzsl-service/data/
+uzsl-service/model-experiments/
+uzsl-service/.venv-train/
 
 # ML model weights (excluded until redistribution rights are verified)
 public/models/uzbek-alphabet.onnx

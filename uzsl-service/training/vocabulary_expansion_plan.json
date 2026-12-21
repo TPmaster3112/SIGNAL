@@ -1,0 +1,502 @@
+{
+  "schema": "signal.uzsl.vocabulary-expansion-plan",
+  "schemaVersion": 1,
+  "language": "uzsl",
+  "purpose": "Planning only. Candidate spoken-Uzbek concepts are not verified UzSL glosses or trained classes.",
+  "legacyModel": {
+    "source": "akkomron/uzslr-isolated-dynamic",
+    "checkpointSha256": "AF1880B34F2FD06D31159C4AA3ED753031961F06A5523DA7972C7576C8E49065",
+    "checkpointPresentLocally": false,
+    "classCount": 50,
+    "classIds": [
+      {
+        "id": "assalomu_alaykum",
+        "outputIndex": 0
+      },
+      {
+        "id": "bahor",
+        "outputIndex": 1
+      },
+      {
+        "id": "birga",
+        "outputIndex": 2
+      },
+      {
+        "id": "bo'sh",
+        "outputIndex": 3
+      },
+      {
+        "id": "bosh_kiyim",
+        "outputIndex": 4
+      },
+      {
+        "id": "boshlanishi",
+        "outputIndex": 5
+      },
+      {
+        "id": "bozor",
+        "outputIndex": 6
+      },
+      {
+        "id": "eshik",
+        "outputIndex": 7
+      },
+      {
+        "id": "futbol",
+        "outputIndex": 8
+      },
+      {
+        "id": "iltimos",
+        "outputIndex": 9
+      },
+      {
+        "id": "internet",
+        "outputIndex": 10
+      },
+      {
+        "id": "javob",
+        "outputIndex": 11
+      },
+      {
+        "id": "jismoniy_tarbiya",
+        "outputIndex": 12
+      },
+      {
+        "id": "karam",
+        "outputIndex": 13
+      },
+      {
+        "id": "kartoshka",
+        "outputIndex": 14
+      },
+      {
+        "id": "kichik",
+        "outputIndex": 15
+      },
+      {
+        "id": "kitob",
+        "outputIndex": 16
+      },
+      {
+        "id": "ko'prik",
+        "outputIndex": 17
+      },
+      {
+        "id": "likopcha",
+        "outputIndex": 18
+      },
+      {
+        "id": "maktab",
+        "outputIndex": 19
+      },
+      {
+        "id": "mehmonxona",
+        "outputIndex": 20
+      },
+      {
+        "id": "mehribon",
+        "outputIndex": 21
+      },
+      {
+        "id": "metro",
+        "outputIndex": 22
+      },
+      {
+        "id": "musiqa",
+        "outputIndex": 23
+      },
+      {
+        "id": "o'simlik_yog'i",
+        "outputIndex": 24
+      },
+      {
+        "id": "o'ynash",
+        "outputIndex": 25
+      },
+      {
+        "id": "ochish",
+        "outputIndex": 26
+      },
+      {
+        "id": "ot",
+        "outputIndex": 27
+      },
+      {
+        "id": "ovqat_tayyorlash",
+        "outputIndex": 28
+      },
+      {
+        "id": "oxiri",
+        "outputIndex": 29
+      },
+      {
+        "id": "poezd",
+        "outputIndex": 30
+      },
+      {
+        "id": "pomidor",
+        "outputIndex": 31
+      },
+      {
+        "id": "qidirish",
+        "outputIndex": 32
+      },
+      {
+        "id": "qish",
+        "outputIndex": 33
+      },
+      {
+        "id": "qo'ziqorin",
+        "outputIndex": 34
+      },
+      {
+        "id": "qor",
+        "outputIndex": 35
+      },
+      {
+        "id": "qorong'i",
+        "outputIndex": 36
+      },
+      {
+        "id": "quyon",
+        "outputIndex": 37
+      },
+      {
+        "id": "restoran",
+        "outputIndex": 38
+      },
+      {
+        "id": "sariyog'",
+        "outputIndex": 39
+      },
+      {
+        "id": "shokolad",
+        "outputIndex": 40
+      },
+      {
+        "id": "sovun",
+        "outputIndex": 41
+      },
+      {
+        "id": "stakan",
+        "outputIndex": 42
+      },
+      {
+        "id": "televizor",
+        "outputIndex": 43
+      },
+      {
+        "id": "tosh",
+        "outputIndex": 44
+      },
+      {
+        "id": "toza",
+        "outputIndex": 45
+      },
+      {
+        "id": "turish",
+        "outputIndex": 46
+      },
+      {
+        "id": "yomg'ir",
+        "outputIndex": 47
+      },
+      {
+        "id": "yopish",
+        "outputIndex": 48
+      },
+      {
+        "id": "yordam_berish",
+        "outputIndex": 49
+      }
+    ],
+    "preprocessingContract": {
+      "rawVectorSize": 1662,
+      "sequenceFrames": 32,
+      "channels": 708
+    }
+  },
+  "proposedCandidates": [
+    {
+      "id": "bir",
+      "uzbekConcept": "Бир",
+      "englishConcept": "One",
+      "basis": "current app dictionary candidate",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "ikki",
+      "uzbekConcept": "Икки",
+      "englishConcept": "Two",
+      "basis": "current app dictionary candidate",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "uch",
+      "uzbekConcept": "Уч",
+      "englishConcept": "Three",
+      "basis": "current app dictionary candidate",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "ona",
+      "uzbekConcept": "Она",
+      "englishConcept": "Mother",
+      "basis": "current app dictionary candidate",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "ota",
+      "uzbekConcept": "Ота",
+      "englishConcept": "Father",
+      "basis": "current app dictionary candidate",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "aka",
+      "uzbekConcept": "Ака",
+      "englishConcept": "Older brother",
+      "basis": "current app dictionary candidate",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "oq",
+      "uzbekConcept": "Оқ",
+      "englishConcept": "White",
+      "basis": "current app dictionary candidate",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "qora",
+      "uzbekConcept": "Қора",
+      "englishConcept": "Black",
+      "basis": "current app dictionary candidate",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "qizil",
+      "uzbekConcept": "Қизил",
+      "englishConcept": "Red",
+      "basis": "current app dictionary candidate",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "kelmoq",
+      "uzbekConcept": "Келмоқ",
+      "englishConcept": "To come",
+      "basis": "current app dictionary candidate",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "bormoq",
+      "uzbekConcept": "Бормоқ",
+      "englishConcept": "To go",
+      "basis": "current app dictionary candidate",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "rahmat",
+      "uzbekConcept": "Раҳмат",
+      "englishConcept": "Thank you",
+      "basis": "current app dictionary candidate",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "xayr",
+      "uzbekConcept": "Хайр",
+      "englishConcept": "Goodbye",
+      "basis": "current app dictionary candidate",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "suv",
+      "uzbekConcept": "Сув",
+      "englishConcept": "Water",
+      "basis": "proposal_for_community_selection_only",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "non",
+      "uzbekConcept": "Нон",
+      "englishConcept": "Bread",
+      "basis": "proposal_for_community_selection_only",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "uy",
+      "uzbekConcept": "Уй",
+      "englishConcept": "Home",
+      "basis": "proposal_for_community_selection_only",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "oila",
+      "uzbekConcept": "Оила",
+      "englishConcept": "Family",
+      "basis": "proposal_for_community_selection_only",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "bola",
+      "uzbekConcept": "Бола",
+      "englishConcept": "Child",
+      "basis": "proposal_for_community_selection_only",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "men",
+      "uzbekConcept": "Мен",
+      "englishConcept": "I / me",
+      "basis": "proposal_for_community_selection_only",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "sen",
+      "uzbekConcept": "Сен",
+      "englishConcept": "You",
+      "basis": "proposal_for_community_selection_only",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "ha",
+      "uzbekConcept": "Ҳа",
+      "englishConcept": "Yes",
+      "basis": "proposal_for_community_selection_only",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "yoq",
+      "uzbekConcept": "Йўқ",
+      "englishConcept": "No",
+      "basis": "proposal_for_community_selection_only",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "bugun",
+      "uzbekConcept": "Бугун",
+      "englishConcept": "Today",
+      "basis": "proposal_for_community_selection_only",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "ertaga",
+      "uzbekConcept": "Эртага",
+      "englishConcept": "Tomorrow",
+      "basis": "proposal_for_community_selection_only",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "kasal",
+      "uzbekConcept": "Касал",
+      "englishConcept": "Ill / sick",
+      "basis": "proposal_for_community_selection_only",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "shifokor",
+      "uzbekConcept": "Шифокор",
+      "englishConcept": "Doctor",
+      "basis": "proposal_for_community_selection_only",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "hojatxona",
+      "uzbekConcept": "Ҳожатхона",
+      "englishConcept": "Restroom",
+      "basis": "proposal_for_community_selection_only",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    },
+    {
+      "id": "qayer",
+      "uzbekConcept": "Қаер",
+      "englishConcept": "Where",
+      "basis": "proposal_for_community_selection_only",
+      "status": "unverified_concept",
+      "reviewedBy": null,
+      "sampleCount": 0,
+      "eligibleForTraining": false
+    }
+  ],
+  "candidatePolicy": "A candidate becomes a trainable class only after UzSL signer/linguist review, a stable reviewed class ID/gloss, consented labeled landmark examples, explicit data-use rights, and coverage in training participants. Candidate concepts must not be added to the runtime class order."
+}

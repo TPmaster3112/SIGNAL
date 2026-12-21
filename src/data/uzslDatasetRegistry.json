@@ -1,0 +1,28 @@
+[
+  {
+    "datasetId": "uzsl-expansion-draft-v1",
+    "datasetVersion": "0.1.0-draft",
+    "vocabularyManifestVersion": "baseline-50-v1",
+    "classManifest": [],
+    "featureSchemaVersion": "mediapipe-holistic-1662-to-32x708-v1",
+    "sequenceLength": 32,
+    "featureDimensions": 708,
+    "rawVectorSize": 1662,
+    "sampleCount": 0,
+    "classDistribution": {},
+    "participantCount": 0,
+    "participantSeparated": false,
+    "provenance": {
+      "source": "SIGNAL /uzsl-data planning placeholder (no recordings collected)",
+      "consentVerified": false,
+      "biometricPiiStored": false,
+      "rawVideoStored": false,
+      "sampleRefs": []
+    },
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "validationReportRef": null,
+    "createdAt": "2026-12-09T00:00:00Z",
+    "status": "draft",
+    "parentDatasetVersion": null
+  }
+]

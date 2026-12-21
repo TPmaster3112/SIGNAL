@@ -1,0 +1,80 @@
+[
+  {
+    "schema": "signal.uzsl.training-config",
+    "schemaVersion": 1,
+    "configId": "cpu-baseline-50-repro",
+    "configVersion": "4.0.0",
+    "name": "CPU Baseline-50 Reproducibility Preset",
+    "datasetVersion": "0.1.0-draft",
+    "vocabularyManifestVersion": "baseline-50-v1",
+    "architectureId": "single_multiclass",
+    "inputFeatureSchema": "mediapipe-holistic-1662-to-32x708-v1",
+    "sequenceLength": 32,
+    "featureDimensions": 708,
+    "rawVectorSize": 1662,
+    "classManifest": [],
+    "numClasses": 50,
+    "splits": {
+      "strategy": "participant_separated",
+      "trainRatio": 0.7,
+      "validationRatio": 0.15,
+      "testRatio": 0.15,
+      "allowParticipantLeakage": false
+    },
+    "randomSeed": 1729,
+    "batchSize": 8,
+    "learningRate": 0.0005,
+    "maxEpochs": 80,
+    "earlyStopping": {
+      "enabled": true,
+      "patience": 12,
+      "monitor": "val_macro_f1"
+    },
+    "optimizer": {
+      "name": "AdamW",
+      "weightDecay": 0.01
+    },
+    "evaluationMetrics": ["accuracy", "macro_precision", "macro_recall", "macro_f1", "confusion_matrix"],
+    "hardwareProfile": "cpu-low-resource",
+    "outputArtifactPrefix": "uzsl-exp-baseline50"
+  },
+  {
+    "schema": "signal.uzsl.training-config",
+    "schemaVersion": 1,
+    "configId": "cpu-hybrid-pack-template",
+    "configVersion": "4.0.0",
+    "name": "CPU Hybrid Specialist Pack Template",
+    "datasetVersion": "0.1.0-draft",
+    "vocabularyManifestVersion": "baseline-50-v1",
+    "architectureId": "hybrid_general_specialist",
+    "inputFeatureSchema": "mediapipe-holistic-1662-to-32x708-v1",
+    "sequenceLength": 32,
+    "featureDimensions": 708,
+    "rawVectorSize": 1662,
+    "classManifest": [],
+    "numClasses": 50,
+    "splits": {
+      "strategy": "participant_separated",
+      "trainRatio": 0.7,
+      "validationRatio": 0.15,
+      "testRatio": 0.15,
+      "allowParticipantLeakage": false
+    },
+    "randomSeed": 1729,
+    "batchSize": 8,
+    "learningRate": 0.0003,
+    "maxEpochs": 60,
+    "earlyStopping": {
+      "enabled": true,
+      "patience": 10,
+      "monitor": "val_macro_f1"
+    },
+    "optimizer": {
+      "name": "AdamW",
+      "weightDecay": 0.01
+    },
+    "evaluationMetrics": ["accuracy", "macro_precision", "macro_recall", "macro_f1", "confusion_matrix"],
+    "hardwareProfile": "cpu-low-resource",
+    "outputArtifactPrefix": "uzsl-exp-hybrid"
+  }
+]
