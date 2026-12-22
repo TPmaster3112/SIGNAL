@@ -68,3 +68,40 @@ def test_probe_does_not_retry_forbidden_responses_or_publish_response_details(ca
             assert check.check("health", check.verify_health) == "failed"
         assert wait.call_count == 2
         assert "secret" not in capsys.readouterr().out
+
+
+def test_websocket_smoke_checks_every_ack_prediction_and_reset():
+    from check_inference import exchange
+
+    class Fake:
+        def __init__(self, invalid):
+            self.invalid = invalid
+            self.received = 0
+            self.sent = 0
+
+        def send(self, data):
+            self.sent += 1
+            packet = json.loads(data)
+            assert packet["hasBothHands"] == (self.sent <= 32)
+            assert len(packet["landmarks"]) == 1662
+
+        def recv(self, timeout):
+            self.received += 1
+            i = self.received
+            body = {"handsVisible": i < 39, "bufferSize": min(i, 32) if i < 39 else 0,
+                    "prediction": None, "confidence": None}
+            if i == 1:
+                body["modelInfo"] = {"language": "uzsl", "classIds": check.BASE["labels"],
+                                     "classes": 50, "sequenceFrames": 32}
+            if i == 33:
+                body.update(prediction="bahor", confidence=.5)
+            if i == self.invalid:
+                body.update(bufferSize=-1)
+            return json.dumps(body)
+
+    ok = Fake(0)
+    exchange(ok, lambda _: None)
+    assert ok.sent == 38 and ok.received == 39
+    for bad in (1, 31, 32, 33, 38, 39):
+        with pytest.raises(ValueError):
+            exchange(Fake(bad), lambda _: None)

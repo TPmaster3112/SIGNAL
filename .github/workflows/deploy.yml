@@ -79,6 +79,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /scripts/check_deployment.py
+            /scripts/check_inference.py
             /src/data/uzslBaseline.json
             /src/data/uzslResearch.json
       - name: Verify deployed Pages index and both inference graphs
@@ -100,4 +101,23 @@ jobs:
           echo "Render health $HEALTH, readiness $READY" >> "$GITHUB_STEP_SUMMARY"
           if [ "$RENDER_STATUS" != "success" ]; then
             echo "::warning::Render readiness or commit not verified. Pages is deployed independently."
+          fi
+
+      - name: Test Render WebSocket with synthetic frames
+        if: steps.render.outcome == 'success'
+        id: socket
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          python3 -m venv "$RUNNER_TEMP/signal-check"
+          "$RUNNER_TEMP/signal-check/bin/python" -m pip install --no-deps websockets==17.4
+          "$RUNNER_TEMP/signal-check/bin/python" scripts/check_inference.py
+      - name: WebSocket smoke test ${{ steps.socket.outcome }}
+        if: ${{ !cancelled() }}
+        env:
+          RESULT: ${{ steps.socket.outcome }}
+        run: |
+          echo "Render WebSocket smoke test $RESULT" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RESULT" = "failure" ]; then
+            echo "::warning::Render inference over WebSocket was not verified."
           fi
