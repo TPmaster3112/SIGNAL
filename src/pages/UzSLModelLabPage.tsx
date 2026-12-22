@@ -1,3 +1,4 @@
+import { ModelComparisonPanel } from '../components/ModelComparisonPanel';
 import { ResearchReportPanel } from '../components/ResearchReportPanel';
 import { UzslCoveragePanel } from '../components/UzslCoveragePanel';
 import { Link } from 'react-router-dom';
@@ -199,12 +200,13 @@ export function UzSLModelLabPage() {
           { id: 'pipeline', label: `Pipeline & Eksperimentlar V5 (${experiments.length})` },
           { id: 'scalable_v6', label: 'Masshtabli arxitektura V6' },
           { id: 'models', label: 'Model reyestri' },
-          { id: 'evaluation', label: 'Baholash' },
+          { id: 'evaluation', label: 'Сравнение моделей' },
           { id: 'promotion', label: 'Xavfsiz promoushn' },
         ].map((tab) => (
           <button
             key={tab.id}
             type="button"
+            aria-pressed={activeTab === tab.id}
             onClick={() => setActiveTab(tab.id as LabTab)}
             className={`rounded-full border px-4 py-2 text-xs md:text-sm transition ${
               activeTab === tab.id
@@ -563,17 +565,7 @@ export function UzSLModelLabPage() {
         </div>
       )}
 
-      {activeTab === 'evaluation' && (
-        <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-xs text-white/65 space-y-2">
-          <div className="text-sm font-medium text-white">
-            Ishtirokchi bo‘yicha ajratilgan baholash hisoboti
-          </div>
-          <p>
-            Lokal repozitoriyda haqiqiy video/landmark test to‘plami va held-out baholash hisoboti mavjud emas.
-            Soxta aniqlik (accuracy) yoki confusion matrix ko‘rsatkichlari yaratilmaydi.
-          </p>
-        </div>
-      )}
+      {activeTab === 'evaluation' && <ModelComparisonPanel />}
 
       {activeTab === 'promotion' && (
         <div className="space-y-4">

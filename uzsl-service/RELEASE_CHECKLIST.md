@@ -17,6 +17,8 @@ Use this checklist before any public recognition release. A green local build al
 - [ ] Have a qualified UzSL signer/linguist review the class manifest, glosses, and samples.
 - [ ] Validate all exports; inspect recordings and remove malformed, incomplete, or mislabeled segments.
 - [ ] Use participant-grouped train/validation/test splits and report overall and per-class precision/recall/F1 plus confusion matrix on held-out participants.
+- [ ] Reproduce the complete version history with `--previous-integrity` and review stable participant codes across collections.
+- [ ] Review class confusions, minimum and average results across signers, unknown false acceptances and known rejections in [Model Lab](training/README.md#разобрать-ошибки-в-model-lab). Check the false positives from old classes when evaluating precision for new classes. The diagnostic thresholds are uncalibrated and have no effect on serving.
 - [ ] Compare 32/16/adaptive windows only on real held-out recordings; preserve the deployed preprocessing and checkpoint contract until evidence supports a reviewed change.
 - [ ] Do not enable automatic continuous segmentation until it is evaluated on real, expert-reviewed connected signing that includes repeated signs, transitions, static signs, and non-sign movement.
 - [ ] Do not claim accuracy or general sign-language translation without measured, appropriately scoped evidence.

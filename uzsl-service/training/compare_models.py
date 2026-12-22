@@ -12,39 +12,8 @@ from backend.preprocess import Preprocess
 from .data import extract_examples
 from .intake import add_evidence_arguments, checked_inputs, save_private
 from .evidence import digest, infer_batched, rejection_report, verify_candidate, verify_reference
-
-
-def class_metrics(y_true, y_pred, labels):
-    lookup = {label: index for index, label in enumerate(labels)}
-    confusion = np.zeros((len(labels), len(labels) + 1), dtype=np.int64)
-    correct = 0
-    for actual, predicted in zip(y_true, y_pred):
-        actual_index = lookup[actual]
-        predicted_index = lookup.get(predicted, len(labels))
-        if predicted == actual:
-            correct += 1
-        confusion[actual_index, predicted_index] += 1
-    per_class = {}
-    supported_f1 = []
-    for index, label in enumerate(labels):
-        tp = int(confusion[index, index])
-        support = int(confusion[index, :].sum())
-        predicted_count = int(confusion[:, index].sum())
-        if support == 0:
-            item = {"precision": None, "recall": None, "f1": None, "support": 0}
-        else:
-            precision = tp / predicted_count if predicted_count else 0.0
-            recall = tp / support
-            f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
-            item = {"precision": precision, "recall": recall, "f1": f1, "support": support}
-            supported_f1.append(f1)
-        per_class[label] = item
-    return {
-        "accuracy": correct / len(y_true) if y_true else None,
-        "macroF1": float(np.mean(supported_f1)) if supported_f1 else None,
-        "perClass": per_class,
-        "confusionMatrix": {"labels": [*labels, "outside_scored_labels"], "rowsActualColumnsPredicted": confusion.tolist()},
-    }
+from .comparison_summary import summarize
+from .metrics import class_metrics
 
 
 def predict(checkpoint, class_count, features):
@@ -60,39 +29,51 @@ def compare(prepared, legacy_checkpoint: Path, expanded_checkpoint: Path):
     verify_reference(legacy_checkpoint, DEFAULT_SIGNS)
     verify_candidate(expanded_checkpoint, prepared)
     participants = prepared.participants
-    raw_x, y_indices, _ = extract_examples(prepared.examples_for("test"), expanded_labels, MAX_LEN)
+    raw_x, y_indices, people = extract_examples(prepared.examples_for("test"), expanded_labels, MAX_LEN)
     if len(raw_x) == 0:
-        raise SystemExit("The held-out test participant group contains no sign segments")
+        raise ValueError("The held-out test participant group contains no sign segments")
+    truth = [expanded_labels[index] for index in y_indices.tolist()]
+    controls = []
+    if prepared.unknown_labels:
+        raw, indices, signers = extract_examples(prepared.examples_for("test", unknown=True), prepared.unknown_labels)
+        if not len(raw):
+            raise ValueError("Missing examples for held-out controls")
+        controls = [prepared.unknown_labels[index] for index in indices.tolist()]
+        raw_x = np.concatenate([raw_x, raw])
+        people.extend(signers)
+    if not set(people).issubset(participants["test"]):
+        raise ValueError("Non-test participant in comparison")
+
     preprocess = Preprocess(MAX_LEN).cpu().eval()
     with torch.inference_mode():
         features = torch.stack([preprocess(torch.from_numpy(sequence)) for sequence in raw_x])
-
-    legacy_indices = predict(legacy_checkpoint, len(DEFAULT_SIGNS), features).argmax(dim=1).tolist()
-    known_logits = predict(expanded_checkpoint, len(expanded_labels), features)
+    if not torch.isfinite(features).all():
+        raise ValueError("Non-finite comparison features")
+    legacy = predict(legacy_checkpoint, len(DEFAULT_SIGNS), features)
+    candidate = predict(expanded_checkpoint, len(expanded_labels), features)
+    summary = summarize(expanded_labels, prepared.unknown_labels, truth + controls, people, legacy, candidate,
+                        legacy_digest=digest(legacy_checkpoint), candidate_digest=digest(expanded_checkpoint))
+    known_logits = candidate[:len(truth)]
+    unknown_logits = candidate[len(truth):] if controls else None
+    legacy_indices = legacy[:len(truth)].argmax(dim=1).tolist()
     expanded_indices = known_logits.argmax(dim=1).tolist()
-    unknown_logits = None
-    if prepared.unknown_labels:
-        raw, _, _ = extract_examples(prepared.examples_for("test", unknown=True), prepared.unknown_labels)
-        with torch.inference_mode():
-            unknown_features = torch.stack([preprocess(torch.from_numpy(sequence)) for sequence in raw])
-        unknown_logits = predict(expanded_checkpoint, len(expanded_labels), unknown_features)
-    truth = [expanded_labels[index] for index in y_indices.tolist()]
     legacy_predictions = [DEFAULT_SIGNS[index] for index in legacy_indices]
     expanded_predictions = [expanded_labels[index] for index in expanded_indices]
 
     # Compare like-for-like on the legacy classes, then report the expanded model on all classes.
-    shared = [(actual, old, new) for actual, old, new in zip(truth, legacy_predictions, expanded_predictions)
+    shared = [(actual, old, new) for actual, old, new in zip(truth, legacy_predictions, expanded_predictions, strict=True)
               if actual in DEFAULT_SIGNS]
-    novel = [(a, b) for a, b in zip(truth, expanded_predictions) if a not in DEFAULT_SIGNS]
+    novel = [(a, b) for a, b in zip(truth, expanded_predictions, strict=True) if a not in DEFAULT_SIGNS]
     return {
         "openSet": rejection_report(known_logits, unknown_logits),
+        "summary": summary,
         "newClassesOnly": class_metrics([x[0] for x in novel], [x[1] for x in novel],
                                         expanded_labels[len(DEFAULT_SIGNS):]) if novel else None,
         "seed": prepared.integrity["splits"]["seed"],
         "datasetSha256": prepared.integrity["contentHashes"]["datasetSha256"],
         "integrityManifestSha256": prepared.integrity["manifestSha256"],
-        "legacyCheckpointSha256": digest(legacy_checkpoint),
-        "expandedCheckpointSha256": digest(expanded_checkpoint),
+        "legacyCheckpointSha256": summary["legacyCheckpointSha256"],
+        "expandedCheckpointSha256": summary["expandedCheckpointSha256"],
         "testParticipants": participants["test"],
         "testSequences": len(truth),
         "legacyClassOrder": DEFAULT_SIGNS,
@@ -114,12 +95,20 @@ def main():
     parser.add_argument("legacy_checkpoint", type=Path)
     parser.add_argument("expanded_checkpoint", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--summary", type=Path, help="Also save only aggregate counts and rates for Model Lab")
     parser.add_argument("--seed", type=int, default=1729)
     add_evidence_arguments(parser)
     args = parser.parse_args()
-    prepared = checked_inputs(args)
-    report = compare(prepared, args.legacy_checkpoint, args.expanded_checkpoint)
-    save_private(args.output, report)
+    if args.summary and args.summary.resolve() == args.output.resolve():
+        parser.error("Use a separate file for the aggregate summary")
+    try:
+        prepared = checked_inputs(args)
+        report = compare(prepared, args.legacy_checkpoint, args.expanded_checkpoint)
+        save_private(args.output, report)
+        if args.summary:
+            save_private(args.summary, report["summary"])
+    except (OSError, ValueError, RuntimeError) as exc:
+        parser.error(str(exc))
     print(f"Wrote old/new checkpoint comparison: {args.output}")
 
 

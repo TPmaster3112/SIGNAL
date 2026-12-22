@@ -74,18 +74,28 @@ def infer_batched(model, inputs, batch_size=32):
         return logits
 
 
-def rejection_report(known_logits, unknown_logits=None):
-    """Predeclared V6 heuristic, never learned on the test set or connected to serving."""
-    def rejected(logits):
-        if logits.ndim != 2 or logits.shape[1] < 2 or not len(logits) or not torch.isfinite(logits).all():
-            raise ValueError("Invalid open-set evaluation logits")
-        best = logits.softmax(dim=1).topk(2, dim=1).values
-        return (best[:, 0] < .75) | (best[:, 0] - best[:, 1] < .15)
+CONFIDENCE_THRESHOLD = .75
+MARGIN_THRESHOLD = .15
 
+
+def rejected(logits):
+    """Fixed diagnostic thresholds. Never fitted on the test split or applied in serving."""
+    if (not isinstance(logits, torch.Tensor) or not logits.is_floating_point()
+            or logits.ndim != 2 or logits.shape[1] < 2 or not len(logits)
+            or not torch.isfinite(logits).all()):
+        raise ValueError("Invalid open-set evaluation logits")
+    best = logits.softmax(dim=1).topk(2, dim=1).values
+    return (best[:, 0] < CONFIDENCE_THRESHOLD) | (best[:, 0] - best[:, 1] < MARGIN_THRESHOLD)
+
+
+def rejection_report(known_logits, unknown_logits=None):
     known = rejected(known_logits)
     unknown = None if unknown_logits is None else rejected(unknown_logits)
+    if unknown is not None and known_logits.shape[1] != unknown_logits.shape[1]:
+        raise ValueError("Different known and unknown output dimensions")
     return {
-        "calibrated": False, "productionConnected": False, "confidenceThreshold": .75, "marginThreshold": .15,
+        "calibrated": False, "productionConnected": False,
+        "confidenceThreshold": CONFIDENCE_THRESHOLD, "marginThreshold": MARGIN_THRESHOLD,
         "knownSamples": len(known), "knownRejectionRate": int(known.sum()) / len(known),
         "unknownSamples": len(unknown) if unknown is not None else 0,
         "unknownRejectionRate": int(unknown.sum()) / len(unknown) if unknown is not None else None,

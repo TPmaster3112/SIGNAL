@@ -17,26 +17,7 @@ from backend.preprocess import Preprocess
 from .data import extract_examples
 from .intake import add_evidence_arguments, checked_inputs, save_private
 from .evidence import digest, infer_batched, rejection_report, seal_bundle
-
-
-def metrics_for(y_true, y_pred, class_count):
-    confusion = np.zeros((class_count, class_count), dtype=np.int64)
-    for actual, predicted in zip(y_true, y_pred):
-        confusion[int(actual), int(predicted)] += 1
-    per_class = []
-    for index in range(class_count):
-        true_positive = int(confusion[index, index])
-        predicted_count = int(confusion[:, index].sum())
-        support = int(confusion[index, :].sum())
-        precision = true_positive / predicted_count if predicted_count else None
-        recall = true_positive / support if support else None
-        f1 = 2 * precision * recall / (precision + recall) if precision is not None and recall is not None and precision + recall else None
-        per_class.append({"precision": precision, "recall": recall, "f1": f1, "support": support})
-    accuracy = float(np.mean(np.asarray(y_true) == np.asarray(y_pred))) if len(y_true) else None
-    supported_f1 = [item["f1"] if item["f1"] is not None else 0.0
-                    for item in per_class if item["support"] > 0]
-    macro_f1 = float(np.mean(supported_f1)) if supported_f1 else None
-    return {"accuracy": accuracy, "macroF1": macro_f1, "perClass": per_class, "confusion": confusion}
+from .metrics import metrics_for
 
 
 def main():
@@ -186,7 +167,7 @@ def main():
     with (output / "confusion_matrix.csv").open("w", newline="", encoding="utf-8") as csv_file:
         writer = csv.writer(csv_file)
         writer.writerow(["actual\\predicted", *labels])
-        for label, row in zip(labels, test_metrics["confusion"]):
+        for label, row in zip(labels, test_metrics["confusion"], strict=True):
             writer.writerow([label, *row.tolist()])
     (output / "training_history.json").write_text(json.dumps(history, indent=2) + "\n", encoding="utf-8")
     (output / "backend_compatibility.json").write_text(json.dumps({
