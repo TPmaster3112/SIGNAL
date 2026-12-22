@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { UzslSequenceReview } from '../components/UzslSequenceReview';
 import { hashCanonicalObject } from '../services/uzslHash';
 import { readAndValidateJsonFile } from '../services/uzslJsonIo';
 import { cameraService } from '../services/camera';
@@ -8,6 +9,8 @@ import { hasShoulderScale, normalizeFrame } from '../services/research/motion';
 import { UZSL_50_WORDS } from '../data/uzslVocabulary';
 import {
   buildUzslLandmarkDataset,
+  selectSignFrames,
+  type UzslFrameRange,
   validateUzslLandmarkDataset,
   validateUzslClassManifest,
   type UzslClassManifest,
@@ -16,6 +19,10 @@ import {
   type UzslLandmarkUtterance,
 } from '../services/uzslLandmarkDataset';
 
+type Draft = { recording: UzslLandmarkUtterance; selection?: UzslFrameRange };
+type Pending = { frames: UzslLandmarkFrame[]; gloss: string; createdAt: string };
+const PREPARE_MS = 2000;
+const ISOLATED_MS = 3000;
 const SAMPLE_INTERVAL_MS = 100;
 const MAX_FRAMES_PER_UTTERANCE = 300;
 const MAX_DRAFT_FRAMES_PER_TAB = 600;
@@ -27,9 +34,8 @@ export default function UzSLDataCollectionPage() {
   const [forEvaluation, setForEvaluation] = useState(() => params.get('purpose') === 'research-evaluation');
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const previewCanvasRef = useRef<HTMLCanvasElement>(null);
   const manifestInputRef = useRef<HTMLInputElement>(null);
-  const captureRef = useRef<{ startedAt: number; lastSampleAt: number; maxFrames: number; limitReported: boolean; frames: UzslLandmarkFrame[] } | null>(null);
+  const captureRef = useRef<{ startedAt: number; until?: number; lastSampleAt: number; maxFrames: number; limitReported: boolean; frames: UzslLandmarkFrame[] } | null>(null);
   const [tracking, setTracking] = useState<HandTrackingResult | null>(null);
   const [cameraError, setCameraError] = useState('');
   const [participantId, setParticipantId] = useState('');
@@ -43,22 +49,25 @@ export default function UzSLDataCollectionPage() {
   const [isRecording, setIsRecording] = useState(false);
   const [frameCount, setFrameCount] = useState(0);
   const [segments, setSegments] = useState<UzslAnnotatedSegment[]>([]);
-  const [drafts, setDrafts] = useState<UzslLandmarkUtterance[]>([]);
+  const [drafts, setDrafts] = useState<Draft[]>([]);
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [timedEnd, setTimedEnd] = useState<number | null>(null);
+  const [remaining, setRemaining] = useState(0);
   const [classOptions, setClassOptions] = useState(BASE_CLASSES);
   const [classManifest, setClassManifest] = useState<UzslClassManifest | null>(null);
   const [readingManifest, setReadingManifest] = useState(false);
   const [previewDraftId, setPreviewDraftId] = useState<string | null>(null);
-  const [previewFrameIndex, setPreviewFrameIndex] = useState(0);
-  const [isPlayingPreview, setIsPlayingPreview] = useState(false);
   const [error, setError] = useState('');
-  const previewDraft = drafts.find((draft) => draft.id === previewDraftId) || null;
+  const previewDraft = drafts.find(({ recording }) => recording.id === previewDraftId) || null;
+  const segmentStart = segments.length ? segments[segments.length - 1].endFrame : 0;
+  const enoughFrames = frameCount - segmentStart >= (currentSegmentKind === 'sign' ? 8 : 2);
   const currentDefinition = classManifest?.classes.find(entry => entry.id === currentGloss);
   const currentClassRepetitions = currentGloss
-    ? drafts.reduce((count, draft) => count + draft.segments.filter((segment) => segment.kind === 'sign' && segment.gloss === currentGloss).length, 0)
+    ? drafts.reduce((count, { recording }) => count + recording.segments.filter((segment) => segment.kind === 'sign' && segment.gloss === currentGloss).length, 0)
     : 0;
 
   const loadClassManifest = async (file?: File) => {
-    if (!file || drafts.length || isRecording || readingManifest) return;
+    if (!file || drafts.length || isRecording || pending || readingManifest) return;
     setReadingManifest(true);
     try {
       const result = await readAndValidateJsonFile<UzslClassManifest>(file,
@@ -96,6 +105,7 @@ export default function UzSLDataCollectionPage() {
       if (captureRef.current) {
         captureRef.current = null;
         setIsRecording(false);
+        setTimedEnd(null);
         setSegments([]);
         setFrameCount(0);
         setError('Камера выключена. Незавершённая запись отменена, сохранённые черновики остались в этой вкладке.');
@@ -122,14 +132,15 @@ export default function UzSLDataCollectionPage() {
       }
       const capture = captureRef.current;
       if (!active || document.hidden || !capture || !result?.signVector || result.signVector.length !== 1662) return;
+      const now = result.timestamp;
+      if (now < capture.startedAt || (capture.until !== undefined && now >= capture.until)) return;
       if (capture.frames.length >= capture.maxFrames) {
         if (!capture.limitReported) {
           capture.limitReported = true;
-          setError('Yozuv hajmi chegarasiga yetdi. Hozir yozuvni yakunlang yoki bekor qiling.');
+          setError('Достигнут предел кадров. Завершите запись или отмените её.');
         }
         return;
       }
-      const now = result.timestamp;
       if (now - capture.lastSampleAt < SAMPLE_INTERVAL_MS) return;
       capture.frames.push({
         timestampMs: Math.round(now - capture.startedAt),
@@ -168,83 +179,64 @@ export default function UzSLDataCollectionPage() {
   }, [consentConfirmed, cameraEnabled]);
 
   useEffect(() => {
-    if (!isRecording && drafts.length === 0) return;
+    if (!isRecording && !pending && drafts.length === 0) return;
     const warnUnsaved = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = '';
     };
     window.addEventListener('beforeunload', warnUnsaved);
     return () => window.removeEventListener('beforeunload', warnUnsaved);
-  }, [isRecording, drafts.length]);
+  }, [isRecording, pending, drafts.length]);
 
   useEffect(() => {
-    if (!previewDraft || !previewCanvasRef.current) return;
-    const canvas = previewCanvasRef.current;
-    const context = canvas.getContext('2d');
-    if (!context) return;
-    canvas.width = 640;
-    canvas.height = 360;
-    context.fillStyle = '#0b1110';
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    const frame = previewDraft.frames[Math.min(previewFrameIndex, previewDraft.frames.length - 1)];
-    const rightStart = 468 * 3 + 33 * 4;
-    const handGroups = [
-      { offset: rightStart, color: '#C7FF00' },
-      { offset: rightStart + 21 * 3, color: '#FF4DCE' },
-    ];
-    const connections = [
-      [0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8],
-      [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], [15, 16],
-      [13, 17], [17, 18], [18, 19], [19, 20], [0, 17],
-    ];
-    handGroups.forEach(({ offset, color }) => {
-      const points = Array.from({ length: 21 }, (_, index) => ({
-        x: frame.landmarks[offset + index * 3],
-        y: frame.landmarks[offset + index * 3 + 1],
-      }));
-      if (points.every((point) => point.x === 0 && point.y === 0)) return;
-      context.strokeStyle = color;
-      context.lineWidth = 3;
-      connections.forEach(([start, end]) => {
-        const first = points[start];
-        const second = points[end];
-        if ((first.x === 0 && first.y === 0) || (second.x === 0 && second.y === 0)) return;
-        context.beginPath();
-        context.moveTo(first.x * canvas.width, first.y * canvas.height);
-        context.lineTo(second.x * canvas.width, second.y * canvas.height);
-        context.stroke();
-      });
-      context.fillStyle = color;
-      points.forEach((point) => {
-        if (point.x === 0 && point.y === 0) return;
-        context.beginPath();
-        context.arc(point.x * canvas.width, point.y * canvas.height, 4, 0, Math.PI * 2);
-        context.fill();
-      });
-    });
-  }, [previewDraft, previewFrameIndex]);
-
-  useEffect(() => {
-    if (!previewDraft || !isPlayingPreview) return;
+    if (timedEnd === null) return;
     const timer = window.setInterval(() => {
-      setPreviewFrameIndex((index) => (index + 1) % previewDraft.frames.length);
-    }, SAMPLE_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [previewDraft, isPlayingPreview]);
+      const capture = captureRef.current;
+      if (!capture || capture.until !== timedEnd || document.hidden) return;
+      const ms = timedEnd - performance.now();
+      if (ms > 0) {
+        setRemaining(Math.ceil(ms / 1000));
+        return;
+      }
+      captureRef.current = null;
+      setCameraEnabled(false);
+      setTimedEnd(null);
+      setIsRecording(false);
+      setFrameCount(0);
+      if (capture.frames.length < 8) {
+        setError('Слишком мало кадров. Проверьте камеру и попробуйте ещё раз.');
+        return;
+      }
+      // Boundaries have not yet been marked by the signer. Never include
+      // this attempt in a draft, coverage count or export until confirmed.
+      setPending({ frames: capture.frames, gloss: currentGloss, createdAt: new Date().toISOString() });
+    }, 100);
+    return () => clearInterval(timer);
+  }, [timedEnd, currentGloss]);
 
-  const startRecording = () => {
+  const startRecording = (timed = false) => {
+    if (isRecording || pending || readingManifest || previewDraft || (timed && currentSegmentKind !== 'sign')) return;
     setError('');
-    if (!consentConfirmed) return setError('Avval ishtirokchining aniq roziligini tasdiqlang.');
-    if (!participantId.trim() || !sessionId.trim()) return setError('Ishtirokchi va sessiya ID sini kiriting.');
+    if (!consentConfirmed) return setError('Подтвердите согласие участника.');
+    if (!participantId.trim() || !sessionId.trim()) return setError('Укажите коды участника и сессии.');
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{2,39}$/.test(participantId.trim())) return setError('ID участника должен быть псевдонимным кодом 3–40 символов: буквы, цифры, _ или -. Не вводите имя или контакты.');
     if (!/^[A-Za-z0-9_-]{3,60}$/.test(sessionId.trim())) return setError('ID сессии должен содержать только буквы, цифры, _ или -.');
-    if (currentSegmentKind === 'sign' && !currentGloss.trim()) return setError('Avval birinchi ishora glossini kiriting.');
-    if (!cameraEnabled || !tracking) return setError('Kamera kuzatuvi hali tayyor emas.');
-    const storedFrames = drafts.reduce((sum, draft) => sum + draft.frames.length, 0);
+    if (currentSegmentKind === 'sign' && !currentGloss.trim()) return setError('Выберите класс жеста.');
+    if (!cameraEnabled || !tracking) return setError('Дождитесь запуска камеры и отслеживания.');
+    const storedFrames = drafts.reduce((sum, { recording }) => sum + recording.frames.length, 0);
     const maxFrames = Math.min(MAX_FRAMES_PER_UTTERANCE, MAX_DRAFT_FRAMES_PER_TAB - storedFrames);
-    if (maxFrames < (currentSegmentKind === 'sign' ? 8 : 2)) return setError('Xotira chegarasiga yetdi. Eksport qiling yoki o‘chirish orqali joy bo‘shating.');
-    const now = performance.now();
-    captureRef.current = { startedAt: now, lastSampleAt: now - SAMPLE_INTERVAL_MS, maxFrames, limitReported: false, frames: [] };
+    if (maxFrames < (currentSegmentKind === 'sign' ? 8 : 2)) return setError('Достигнут предел кадров. Экспортируйте готовые записи и освободите место.');
+    if (timed && maxFrames < ISOLATED_MS / SAMPLE_INTERVAL_MS) {
+      return setError('Для таймера нужно 30 свободных кадров. Экспортируйте готовые записи и освободите место.');
+    }
+    const startedAt = performance.now() + (timed ? PREPARE_MS : 0);
+    const until = timed ? startedAt + ISOLATED_MS : undefined;
+    captureRef.current = { startedAt, until, lastSampleAt: -Infinity, maxFrames, limitReported: false, frames: [] };
+    if (until !== undefined) {
+      setTimedEnd(until);
+      setRemaining((PREPARE_MS + ISOLATED_MS) / 1000);
+      videoRef.current?.scrollIntoView({ block: 'center' });
+    }
     setSegments([]);
     setFrameCount(0);
     setIsRecording(true);
@@ -254,12 +246,12 @@ export default function UzSLDataCollectionPage() {
     const capture = captureRef.current;
     const gloss = currentGloss.trim();
     const upcomingGloss = nextGloss.trim();
-    if (!capture || (currentSegmentKind === 'sign' && !gloss) || (nextSegmentKind === 'sign' && !upcomingGloss)) {
-      return setError('Joriy va keyingi segment turi/klassini tekshiring.');
+    if (!capture || capture.until !== undefined || (currentSegmentKind === 'sign' && !gloss) || (nextSegmentKind === 'sign' && !upcomingGloss)) {
+      return setError('Проверьте тип и класс обоих сегментов.');
     }
-    const startFrame = segments.length ? segments[segments.length - 1].endFrame : 0;
+    const startFrame = segmentStart;
     const endFrame = capture.frames.length;
-    if (endFrame - startFrame < 2) return setError('Chegarani belgilashdan oldin kamida ikki yangi kadr kuting.');
+    if (endFrame - startFrame < 2) return setError('Для новой границы нужно не менее двух новых кадров.');
     if (capture.maxFrames - endFrame < (nextSegmentKind === 'sign' ? 8 : 2)) {
       return setError('Недостаточно места для следующего сегмента. Завершите запись.');
     }
@@ -277,11 +269,50 @@ export default function UzSLDataCollectionPage() {
     setError('');
   };
 
+  const makeRecording = (frames: UzslLandmarkFrame[], finalSegments: UzslAnnotatedSegment[],
+    createdAt = new Date().toISOString()): UzslLandmarkUtterance => {
+    return {
+      id: crypto.randomUUID(),
+      createdAt,
+      language: 'uzsl',
+      participantId: participantId.trim(),
+      sessionId: sessionId.trim(),
+      consentConfirmed: true,
+      purpose: forEvaluation ? 'research-evaluation' : 'collection',
+      source: 'SIGNAL browser landmark recorder',
+      boundaryMethod: 'human-marked',
+      nominalSampleRateHz: 10,
+      frames,
+      segments: finalSegments.map(segment => {
+        if (segment.kind !== 'sign' || BASE_CLASS_IDS.includes(segment.gloss)) return segment;
+        const definition = classManifest?.classes.find(entry => entry.id === segment.gloss);
+        return definition ? { ...segment, definitionSha256: hashCanonicalObject(definition) } : segment;
+      }),
+    };
+  };
+
+  function confirmSelection(selection: UzslFrameRange) {
+    if (!consentConfirmed || isRecording) throw new Error('Для сохранения требуется согласие участника.');
+    if (pending) {
+      const recording = makeRecording(pending.frames, [
+        { kind: 'sign', gloss: pending.gloss, startFrame: 0, endFrame: pending.frames.length },
+      ], pending.createdAt);
+      selectSignFrames(recording, selection);
+      setDrafts(previous => [...previous, { recording, selection }]);
+      setPending(null);
+    } else if (previewDraft) {
+      selectSignFrames(previewDraft.recording, selection);
+      setDrafts(previous => previous.map(d => d === previewDraft ? { ...d, selection } : d));
+      setPreviewDraftId(null);
+    }
+    setError('');
+  }
+
   const finishRecording = () => {
     const capture = captureRef.current;
-    if (!capture) return;
+    if (!capture || capture.until !== undefined) return;
     const lastGloss = currentGloss.trim();
-    const startFrame = segments.length ? segments[segments.length - 1].endFrame : 0;
+    const startFrame = segmentStart;
     const endFrame = capture.frames.length;
     if ((currentSegmentKind === 'sign' && !lastGloss) || endFrame - startFrame < 2) {
       setError('Проверьте тип/метку сегмента и накопите минимум два новых кадра.');
@@ -298,24 +329,7 @@ export default function UzSLDataCollectionPage() {
         return setError('Качество записи: в сегменте знака руки должны быть видны минимум на 8 кадрах и не менее чем на 75% кадров. Проверьте кадрирование и запишите повторение заново.');
       }
     }
-    const recording: UzslLandmarkUtterance = {
-      id: crypto.randomUUID(),
-      createdAt: new Date().toISOString(),
-      language: 'uzsl',
-      participantId: participantId.trim(),
-      sessionId: sessionId.trim(),
-      consentConfirmed: true,
-      purpose: forEvaluation ? 'research-evaluation' : 'collection',
-      source: 'SIGNAL browser landmark recorder',
-      boundaryMethod: 'human-marked',
-      nominalSampleRateHz: 10,
-      frames: capture.frames,
-      segments: finalSegments.map(segment => {
-        if (segment.kind !== 'sign' || BASE_CLASS_IDS.includes(segment.gloss)) return segment;
-        const definition = classManifest?.classes.find(entry => entry.id === segment.gloss);
-        return definition ? { ...segment, definitionSha256: hashCanonicalObject(definition) } : segment;
-      }),
-    };
+    const recording = makeRecording(capture.frames, finalSegments);
     captureRef.current = null;
     setIsRecording(false);
     setSegments([]);
@@ -323,29 +337,36 @@ export default function UzSLDataCollectionPage() {
     setCurrentSegmentKind('sign');
     setNextGloss('');
     setNextSegmentKind('sign');
-    if (capture.frames.length < 2 || finalSegments.length === 0) {
-      setError('Yaroqli yozuv uchun kamida bitta belgilangan ishora va ikki kadr kerak.');
-      return;
-    }
     setError('');
-    setDrafts((previous) => [...previous, recording]);
+    setDrafts((previous) => [...previous, { recording }]);
     setFrameCount(0);
   };
 
   const cancelRecording = () => {
+    if (captureRef.current?.until !== undefined) setCameraEnabled(false);
+    setTimedEnd(null);
     captureRef.current = null;
     setIsRecording(false);
     setFrameCount(0);
     setSegments([]);
-    setError('Joriy yozuv bekor qilindi.');
+    setError('Запись отменена.');
   };
 
   const exportDataset = () => {
-    if (!consentConfirmed || isRecording) return;
-    const dataset = buildUzslLandmarkDataset(drafts);
+    if (!consentConfirmed || isRecording || pending || previewDraft) return;
+    let dataset;
+    try {
+      dataset = buildUzslLandmarkDataset(drafts.map(({ recording, selection }) =>
+        selection ? selectSignFrames(recording, selection) : recording));
+    } catch (cause) {
+      return setError(cause instanceof Error ? cause.message : 'Проверьте границы сохранённых записей.');
+    }
     const problems = validateUzslLandmarkDataset(dataset);
     if (problems.length) return setError(problems.join(' '));
     const blob = new Blob([JSON.stringify(dataset)], { type: 'application/json' });
+    if (blob.size > 24 * 1024 * 1024) {
+      return setError('Размер больше 24 МиБ. Сократите отрезки и повторите экспорт.');
+    }
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -372,7 +393,7 @@ export default function UzSLDataCollectionPage() {
         <p className="text-xs uppercase tracking-[0.25em] text-green-300">SIGNAL / ТОЛЬКО ПО СОГЛАСИЮ</p>
         <h1 id="collection-title" className="text-3xl font-semibold text-white md:text-5xl">Сбор последовательностей UzSL</h1>
         <p className="max-w-3xl text-white/60">
-          Запись начинается только после явного подтверждения и нажатия кнопки. Координаты остаются в памяти вкладки до экспорта. Видео не записывается и не отправляется. Границы знаков размечаются вручную.
+          Запись начинается только после согласия и нажатия кнопки. Исходные координаты остаются в памяти до удаления черновиков или выхода со страницы. Видео не записывается и не отправляется. Границы знаков размечаются вручную.
         </p>
       </header>
 
@@ -381,6 +402,12 @@ export default function UzSLDataCollectionPage() {
           <div className="relative camera-preview min-h-64 overflow-hidden">
             <video ref={videoRef} className="camera-video" autoPlay playsInline muted aria-label="Предпросмотр камеры" />
             <canvas ref={canvasRef} className="landmark-canvas" aria-hidden="true" />
+            {timedEnd !== null && <div className="absolute inset-x-3 top-3 flex flex-wrap items-center justify-between gap-2">
+              <strong role="timer" className="rounded-xl bg-black/85 p-3">
+                {remaining > 3 ? 'Начало через ' + (remaining - 3) : 'Показывайте · ' + remaining} с
+              </strong>
+              <button type="button" className="btn btn-outline bg-black/85" onClick={cancelRecording}>Отменить</button>
+            </div>}
             {cameraError && <p className="absolute inset-x-3 bottom-3 rounded-lg bg-black/80 p-3 text-sm text-pink-200" role="alert">{cameraError}</p>}
           </div>
           <p className="text-sm text-white/55" aria-live="polite">
@@ -428,6 +455,8 @@ export default function UzSLDataCollectionPage() {
                 </label>
               )}
             </>
+          ) : timedEnd !== null ? (
+            <p className="text-green-200">Один жест · {currentGloss} · Кадров {frameCount}</p>
           ) : (
             <>
               <p className="rounded-lg border border-green-400/20 bg-green-400/5 p-3 text-sm text-green-100" aria-live="polite">
@@ -480,21 +509,31 @@ export default function UzSLDataCollectionPage() {
           {consentConfirmed && <button className="btn btn-outline btn-sm" type="button" onClick={() => {
             if (cameraEnabled && isRecording) cancelRecording();
             setCameraEnabled(!cameraEnabled);
-          }}>{cameraEnabled ? 'Выключить камеру' : 'Включить камеру'}</button>}
+          }}>{isRecording ? 'Выключить камеру и отменить запись' : cameraEnabled ? 'Выключить камеру' : 'Включить камеру'}</button>}
           <p className="text-xs leading-relaxed text-white/45">
             Координаты лица, тела и рук чувствительны. Согласие на запись само по себе не разрешает обучение. После экспорта удалите черновики перед сменой участника. Экспортируйте файл локально и не публикуйте записи без отдельного разрешения на распространение.
           </p>
           {!isRecording ? (
-            <button type="button" className="btn btn-accent w-full" onClick={startRecording} disabled={!consentConfirmed || !cameraEnabled || !tracking || readingManifest}>Начать запись последовательности</button>
-          ) : (
+            <>
+              {currentSegmentKind === 'sign' && <>
+                <button type="button" className="btn btn-accent w-full" onClick={() => startRecording(true)}
+                  disabled={!consentConfirmed || !cameraEnabled || !tracking || !currentGloss || readingManifest || !!pending}>
+                  Один жест по таймеру
+                </button>
+                <p className="text-sm text-white/70">Сначала 2 секунды на подготовку, затем 3 секунды на жест. Камера выключится автоматически. Проверьте границы перед сохранением.</p>
+              </>}
+              <button type="button" className="btn btn-outline w-full" onClick={() => startRecording()}
+                disabled={!consentConfirmed || !cameraEnabled || !tracking || readingManifest || !!pending}>Начать запись последовательности</button>
+            </>
+          ) : timedEnd !== null ? null : (
             <div className="space-y-3">
               <p className="text-sm text-green-200" aria-live="polite">Запись активна · {frameCount} кадров · {segments.length} границ размечено</p>
-              <button type="button" className="btn btn-outline w-full" onClick={markBoundary} disabled={(currentSegmentKind === 'sign' && !currentGloss.trim()) || (nextSegmentKind === 'sign' && !nextGloss.trim())}>Отметить границу и следующий сегмент</button>
+              <button type="button" className="btn btn-outline w-full" onClick={markBoundary} disabled={!enoughFrames || (currentSegmentKind === 'sign' && !currentGloss.trim()) || (nextSegmentKind === 'sign' && !nextGloss.trim())}>Отметить границу и следующий сегмент</button>
               <div className="grid grid-cols-2 gap-2">
-                <button type="button" className="btn btn-accent" onClick={finishRecording}>Завершить</button>
+                <button type="button" className="btn btn-accent" onClick={finishRecording} disabled={!enoughFrames}>Завершить</button>
                 <button type="button" className="btn btn-outline" onClick={cancelRecording}>Отменить</button>
               </div>
-              <p className="text-xs text-white/45">Кнопка границы завершает текущий gloss и начинает следующий. Границы задаёт сборщик. Один черновик — до 30 секунд, вся вкладка — до 60 секунд landmark-данных.</p>
+              <p className="text-xs text-white/45">Кнопка границы завершает текущий сегмент и начинает следующий. Границы задаёт сборщик. До 300 кадров на запись и 600 на вкладку, включая кадры за выбранными границами.</p>
             </div>
           )}
           {error && <p className="text-sm text-yellow-200" role="status">{error}</p>}
@@ -505,10 +544,10 @@ export default function UzSLDataCollectionPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 id="drafts-title" className="font-semibold text-white">Черновики в памяти этой вкладки: {drafts.length}</h2>
-            <p className="mt-1 text-sm text-white/50">Проверьте метки и число кадров, удалите ошибочные записи, затем экспортируйте JSON.</p>
+            <p className="mt-1 text-sm text-white/50">Проверьте границы и метки. Сохраните JSON, затем удалите черновики перед сменой участника.</p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <button type="button" className="btn btn-accent" onClick={exportDataset} disabled={!consentConfirmed || isRecording || drafts.length === 0}>Проверить и экспортировать landmarks</button>
+            <button type="button" className="btn btn-accent" onClick={exportDataset} disabled={!consentConfirmed || isRecording || !!pending || !!previewDraft || drafts.length === 0}>Проверить и экспортировать landmarks</button>
             {classManifest && <button type="button" className="btn btn-outline" onClick={exportClassManifest}>Экспортировать class manifest</button>}
           </div>
         </div>
@@ -516,39 +555,30 @@ export default function UzSLDataCollectionPage() {
           <p className="mt-4 text-sm text-white/45">Пока нет сохранённых последовательностей.</p>
         ) : (
           <ul className="mt-4 space-y-2">
-            {drafts.map((draft) => (
+            {drafts.map(({ recording: draft, selection }) => (
               <li key={draft.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-white/10 p-3 text-sm">
-                <span className="min-w-0 flex-1 text-white/80">{draft.participantId} / {draft.sessionId} · {draft.frames.length} кадров · {draft.segments.map((segment) => segment.kind === 'sign' ? segment.gloss : segment.kind).join(' → ')}</span>
-                <button type="button" className="btn btn-outline btn-sm" onClick={() => { setPreviewDraftId(draft.id); setPreviewFrameIndex(0); setIsPlayingPreview(false); }}>Просмотреть</button>
-                <button type="button" className="btn btn-outline btn-sm" onClick={() => setDrafts((previous) => previous.filter((item) => item.id !== draft.id))}>Удалить запись</button>
+                <span className="min-w-0 flex-1 break-words text-white/80">{draft.participantId} / {draft.sessionId} · {selection
+                  ? 'Для экспорта ' + (selection.endFrame - selection.startFrame) + ' из ' + draft.frames.length + ' кадров'
+                  : draft.frames.length + ' кадров'} · {draft.segments.map((segment) => segment.kind === 'sign' ? segment.gloss : segment.kind).join(' → ')}</span>
+                <button type="button" className="btn btn-outline btn-sm" disabled={isRecording} onClick={() => {
+                  setCameraEnabled(false);
+                  setPreviewDraftId(draft.id);
+                }}>Просмотреть</button>
+                <button type="button" className="btn btn-outline btn-sm" disabled={isRecording} onClick={() => setDrafts(previous => previous.filter(item => item.recording.id !== draft.id))}>Удалить запись</button>
               </li>
             ))}
           </ul>
         )}
       </section>
 
-      {previewDraft && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4" role="presentation" onClick={() => { setPreviewDraftId(null); setIsPlayingPreview(false); }}>
-          <section className="w-full max-w-2xl space-y-4 rounded-2xl border border-white/10 bg-[#101614] p-4 sm:p-6" role="dialog" aria-modal="true" aria-labelledby="sequence-preview-title" onClick={(event) => event.stopPropagation()}>
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 id="sequence-preview-title" className="text-xl font-semibold text-white">Landmark sequence review</h2>
-                <p className="mt-1 text-sm text-white/50">{previewDraft.participantId} · {previewDraft.frames.length} frames · {previewDraft.segments.length} annotations</p>
-              </div>
-              <button type="button" className="btn btn-outline btn-sm" onClick={() => { setPreviewDraftId(null); setIsPlayingPreview(false); }} aria-label="Close sequence preview">Close</button>
-            </div>
-            <canvas ref={previewCanvasRef} className="aspect-video w-full rounded-xl border border-white/10" aria-label="Landmark frame preview; no camera video is stored" role="img" />
-            <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-white/65">
-              <span>Frame {previewFrameIndex + 1} / {previewDraft.frames.length} · {previewDraft.frames[previewFrameIndex]?.timestampMs} ms · {previewDraft.frames[previewFrameIndex]?.handCount} hands</span>
-              <span>{previewDraft.segments.find((segment) => previewFrameIndex >= segment.startFrame && previewFrameIndex < segment.endFrame)?.kind === 'sign'
-                ? previewDraft.segments.find((segment) => previewFrameIndex >= segment.startFrame && previewFrameIndex < segment.endFrame)?.gloss
-                : previewDraft.segments.find((segment) => previewFrameIndex >= segment.startFrame && previewFrameIndex < segment.endFrame)?.kind || 'Unlabelled'}</span>
-            </div>
-            <input type="range" min={0} max={Math.max(0, previewDraft.frames.length - 1)} value={previewFrameIndex} onChange={(event) => setPreviewFrameIndex(Number(event.target.value))} className="w-full accent-green-400" aria-label="Sequence frame" />
-            <button type="button" className="btn btn-accent" onClick={() => setIsPlayingPreview((playing) => !playing)}>{isPlayingPreview ? 'Pause' : 'Play at 10 FPS'}</button>
-          </section>
-        </div>
-      )}
+      {pending && <UzslSequenceReview frames={pending.frames} segments={[]} pendingGloss={pending.gloss}
+        forEvaluation={forEvaluation} onClose={() => setPending(null)} onConfirm={confirmSelection} />}
+      {previewDraft && <UzslSequenceReview frames={previewDraft.recording.frames}
+        segments={previewDraft.recording.segments} initial={previewDraft.selection}
+        forEvaluation={previewDraft.recording.purpose === 'research-evaluation'}
+        onClose={() => setPreviewDraftId(null)}
+        onConfirm={consentConfirmed && previewDraft.recording.segments.length === 1 &&
+          previewDraft.recording.segments[0].kind === 'sign' ? confirmSelection : undefined} />}
     </section>
   );
 }

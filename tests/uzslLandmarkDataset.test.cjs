@@ -177,3 +177,55 @@ test('recordings in one export must have the same known purpose', () => {
   dataset.utterances[0].purpose = null;
   assert.match(validateUzslLandmarkDataset(dataset).join(' '), /purpose/);
 });
+
+function isolatedDraft() {
+  const [recording] = fixture().utterances;
+  recording.segments = [{ kind: 'sign', gloss: 'test_only', startFrame: 0, endFrame: 16, definitionSha256: 'e'.repeat(64) }];
+  recording.purpose = 'research-evaluation';
+  recording.frames.forEach((frame, i) => frame.timestampMs += i > 5 ? 271 : 30);
+  return recording;
+}
+
+test('isolated sign selection keeps the source, relative time, definition and purpose intact', () => {
+  const draft = isolatedDraft();
+  const untouched = structuredClone(draft);
+  const cut = loaded.exports.selectSignFrames(draft, { startFrame: 2, endFrame: 11 });
+  assert.deepEqual(draft, untouched);
+  assert.notEqual(cut, draft);
+  assert.equal(cut.frames.length, 9);
+  assert.deepEqual(cut.frames.map(f => f.timestampMs), [0,100,200,300,641,741,841,941,1041]);
+  assert.deepEqual(cut.frames[8].landmarks, draft.frames[10].landmarks);
+  assert.deepEqual(cut.segments, [{...draft.segments[0], startFrame: 0, endFrame: 9}]);
+  assert.deepEqual({...cut, frames: draft.frames, segments: draft.segments}, draft);
+  assert.deepEqual(validateUzslLandmarkDataset(buildUzslLandmarkDataset([cut])), []);
+  assert.equal(loaded.exports.selectSignFrames(draft, {startFrame: 0, endFrame: 16}).frames.length, 16);
+});
+
+test('selection refuses invalid indices, damaged timing, ambiguous segments and authorized records', () => {
+  const cut = (draft, startFrame = 0, endFrame = 16) => loaded.exports.selectSignFrames(draft, {startFrame, endFrame});
+  for (const [a,b] of [[-1,12],[1.5,13],[0,17],[0,7],[9,9],[NaN,8],[1,Infinity],[15,2]]) {
+    assert.throws(() => cut(isolatedDraft(), a,b), /кадр/);
+  }
+  assert.throws(() => cut(fixture().utterances[0]), /одного/);
+  for (const mutate of [
+    d=>d.segments[0].kind='transition', d=>d.segments[0].startFrame=1, d=>d.segments[0].endFrame=15,
+    d=>d.permissionId='reviewed', d=>d.consentRecordId='reviewed', d=>d.sourceId='reviewed',
+    d=>d.consentConfirmed=false, d=>d.boundaryMethod='automatic', d=>d.frames[4].timestampMs=0,
+    d=>d.frames[0].timestampMs=-1, d=>d.frames[3].landmarks[1599]=NaN
+  ]) {
+    const draft=isolatedDraft();
+    mutate(draft);
+    assert.throws(() => cut(draft));
+  }
+});
+
+test('a clean part of an isolated gesture can be saved when the lead-in loses the hands', () => {
+  const draft=isolatedDraft();
+  for (const f of draft.frames.slice(0,6)) { f.handCount=0; f.landmarks.fill(0,1536); }
+  const cut = (startFrame, endFrame) => loaded.exports.selectSignFrames(draft, {startFrame, endFrame});
+  assert.throws(()=>cut(0,16), /75%/);
+  assert.throws(()=>cut(5,13), /8/);
+  assert.equal(cut(3,15).frames.length, 12);
+  assert.equal(cut(6,14).frames.length, 8);
+  assert.equal(draft.frames.length, 16);
+});

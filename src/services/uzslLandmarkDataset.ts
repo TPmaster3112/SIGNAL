@@ -167,6 +167,39 @@ export function buildUzslLandmarkDataset(utterances: UzslLandmarkUtterance[], ex
   };
 }
 
+export type UzslFrameRange = Pick<UzslAnnotatedSegment, 'startFrame' | 'endFrame'>;
+
+/** Only operate on local drafts. The end is exclusive and both indices refer
+ * to the original recording so changing or undoing a selection is lossless. */
+export function selectSignFrames(draft: UzslLandmarkUtterance, range: UzslFrameRange): UzslLandmarkUtterance {
+  const [segment] = draft.segments;
+  if (draft.segments.length !== 1 || segment.kind !== 'sign' || segment.startFrame !== 0 ||
+      segment.endFrame !== draft.frames.length || draft.frames.length > 300 ||
+      draft.permissionId !== undefined || draft.consentRecordId !== undefined || draft.sourceId !== undefined) {
+    throw new Error('Изменить границы можно только у локального черновика одного жеста.');
+  }
+  const { startFrame, endFrame } = range;
+  if (!Number.isInteger(startFrame) || !Number.isInteger(endFrame) ||
+      startFrame < 0 || endFrame > draft.frames.length || endFrame - startFrame < 8) {
+    throw new Error('Выберите не менее 8 кадров в пределах записи.');
+  }
+  const frames = draft.frames.slice(startFrame, endFrame);
+  const visible = frames.filter(frame => frame.handCount > 0).length;
+  if (visible < 8 || visible < frames.length * .75) {
+    throw new Error('Руки должны быть видны минимум в 8 кадрах и в 75% выбранного отрезка.');
+  }
+  const selected = {
+    ...draft, frames, segments: [{ ...segment, startFrame: 0, endFrame: frames.length }],
+  };
+  // Check original timestamps too. Rebasing must not hide a negative time.
+  if (validateUzslLandmarkDataset(buildUzslLandmarkDataset([selected])).length) {
+    throw new Error('Некорректные данные записи. Проверьте кадры и повторите попытку.');
+  }
+  const origin = frames[0].timestampMs;
+  selected.frames = frames.map(frame => ({ ...frame, timestampMs: frame.timestampMs - origin }));
+  return selected;
+}
+
 export interface UzslManifestClassEntry {
   id: string;
   gloss: string;

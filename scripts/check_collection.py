@@ -14,7 +14,7 @@ from check_browser import TRACKER, MEDIA
 SERVICE = Path(__file__).resolve().parents[1] / "uzsl-service"
 
 
-def check(page, directory, url, python):
+def check(page, directory, url, python, report_dir=None):
     failures, outbound = [], []
     page.set_default_timeout(12000)
     page.add_init_script(MEDIA)
@@ -55,20 +55,55 @@ def check(page, directory, url, python):
     page.get_by_label("Псевдонимный ID участника").fill("synthetic-test")
     page.get_by_label("Класс жеста").select_option("rahmat")
     start = button("Начать запись последовательности")
-    assert start.is_disabled()
+    timed = button("Один жест по таймеру")
+    confirm = button("Подтвердить границы и сохранить")
+    slider = page.get_by_role("slider", name="Кадр для просмотра")
+    assert start.is_disabled() and timed.is_disabled()
     consent = page.get_by_label(re.compile("Участник дал"))
     consent.check()
     assert not page.evaluate("testTracks.length")
     assert start.is_disabled() and page.get_by_label("Назначение записи").is_disabled()
+    page.evaluate("window.testFace = true")
+    button("Включить камеру").click()
+    timed.click()
+    page.get_by_role("timer").wait_for()
+    button("Отменить").click()
+    assert not page.get_by_role("dialog").count()
+    assert button("Проверить и экспортировать landmarks").is_disabled()
+    page.wait_for_function("testTracks.every(t => t.readyState === 'ended')")
     button("Включить камеру").click()
     start.click()
-    page.get_by_text(re.compile(r"Запись активна.*\b[1-9]\d+ кадров")).wait_for()
+    assert button("Завершить").is_disabled()
+    page.get_by_text(re.compile(r"^Запись активна · [1-9]\d+ кадров · ")).wait_for()
     button("Завершить").click()
+    button("Просмотреть").wait_for()
     button("Выключить камеру").click()
     page.wait_for_function("testTracks.length && testTracks.every(t => t.readyState === 'ended')")
+    raw = json.loads(download("Проверить и экспортировать landmarks", "original.json").read_text())["utterances"][0]
+    button("Просмотреть").click()
+    slider.press("ArrowRight")
+    button("Начало здесь").click()
+    slider.press("End")
+    slider.press("ArrowLeft")
+    button("Конец здесь").click()
+    button("Сохранить границы").click()
+    button("Просмотреть").click()
+    assert slider.input_value() == "2"
+    button("Вся запись").click()
+    button("Закрыть без изменений").click()
     export = download("Проверить и экспортировать landmarks", "synthetic-test.json")
     info = json.loads(export.read_text())
-    frames = info["utterances"][0]["frames"]
+    kept = info["utterances"][0]
+    frames = kept["frames"]
+    assert kept["id"] == raw["id"] and kept["purpose"] == raw["purpose"] == "collection"
+    assert kept["segments"] == [{**raw["segments"][0], "startFrame": 0, "endFrame": len(raw["frames"])-2}]
+    origin = raw["frames"][1]["timestampMs"]
+    assert frames == [{**f, "timestampMs": f["timestampMs"] - origin} for f in raw["frames"][1:-1]]
+    button("Просмотреть").click()
+    button("Вся запись").click()
+    button("Сохранить границы").click()
+    restored = json.loads(download("Проверить и экспортировать landmarks", "restored.json").read_text())["utterances"][0]
+    assert len(restored["frames"]) == len(raw["frames"]) and restored["segments"] == raw["segments"]
     assert all(len(f["landmarks"]) == 1662 and f["handCount"] == 2 for f in frames)
     assert all(b["timestampMs"] - a["timestampMs"] >= 100 for a, b in zip(frames, frames[1:]))
     assert len(info["utterances"][0]["segments"][0]["definitionSha256"]) == 64
@@ -77,6 +112,34 @@ def check(page, directory, url, python):
     button("Удалить запись").click()
     assert button("Проверить и экспортировать landmarks").is_disabled()
     print("Draft rejected. Explicit test selection, consent, fake camera, boundaries, export and deletion passed.")
+    # A transition and a sign keep separate human boundaries. They cannot be
+    # cropped as a single gesture. Revocation stops a new attempt immediately.
+    kind = page.get_by_label("Первый сегмент")
+    kind.select_option("transition")
+    assert not timed.count()
+    consent.check()
+    button("Включить камеру").click()
+    start.click()
+    page.get_by_label("Следующий класс").select_option("rahmat")
+    button("Отметить границу и следующий сегмент").click()
+    button("Завершить").click()
+    button("Просмотреть").click()
+    assert not button("Сохранить границы").count()
+    page.keyboard.press("Escape")
+    multi = json.loads(download("Проверить и экспортировать landmarks", "multi.json").read_text())["utterances"][0]
+    first, second = multi["segments"]
+    assert first["kind"] == "transition" and first["endFrame"] == second["startFrame"]
+    assert second["kind"] == "sign" and second["endFrame"] == len(multi["frames"])
+    assert second["definitionSha256"] == kept["segments"][0]["definitionSha256"]
+    page.get_by_label("Класс жеста").select_option("rahmat")
+    button("Включить камеру").click()
+    timed.click()
+    page.get_by_role("timer").wait_for()
+    consent.uncheck()
+    page.wait_for_function("testTracks.every(t => t.readyState === 'ended')")
+    assert not page.get_by_role("timer").count() and button("Удалить запись").count() == 1
+    button("Удалить запись").click()
+    print("Transitions, sign boundaries and cancellation without losing the existing draft passed.")
 
     # Counts only. No authorization, consent evidence or training command is produced by this fixture.
     coverage = directory / "coverage.json"
@@ -116,15 +179,57 @@ def check(page, directory, url, python):
     page.evaluate("window.testCollapsedShoulders = true")
     button("Включить камеру").click()
     page.get_by_text("Покажите оба плеча.", exact=False).wait_for()
+    page.set_viewport_size({"width":375, "height":812})
+    timed.click()
+    keep_miss = button("Подтвердить границы для учёта пропуска")
+    keep_miss.wait_for()
+    assert not confirm.count()
+    page.get_by_text("Для проверки модели оба плеча", exact=False).wait_for()
+    button("Удалить попытку").click()
+    assert button("Проверить и экспортировать landmarks").is_disabled()
+    button("Включить камеру").click()
+    timed.click()
+    keep_miss.click()
+    button("Просмотреть").wait_for()
     page.evaluate("window.testCollapsedShoulders = false")
+    button("Включить камеру").click()
     page.get_by_text("Плечи отслеживаются.", exact=True).wait_for()
-    start.click()
-    page.get_by_text(re.compile(r"Запись активна.*\b[1-9]\d+ кадров")).wait_for()
-    button("Завершить").click()
-    button("Выключить камеру").click()
+    timed.click()
+    confirm.wait_for()
+    dialog = page.get_by_role("dialog")
+    assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert page.evaluate("testTracks.every(t => t.readyState === 'ended')")
+    assert page.locator("button", has_text="Проверить и экспортировать landmarks").is_disabled()
+    slider.press("ArrowRight")
+    button("Конец здесь").click()
+    assert confirm.is_disabled()
+    button("Вся запись").click()
+    slider.press("ArrowRight")
+    button("Начало здесь").click()
+    slider.press("End")
+    slider.press("ArrowLeft")
+    button("Конец здесь").click()
+    total = int(slider.get_attribute("max"))
+    assert 10 <= total <= 30
+    if report_dir:
+        report_dir.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(report_dir / "review-mobile.png"))
+    button("Смотреть").click()
+    button("Пауза").click()
+    confirm.click()
     separate = download("Проверить и экспортировать landmarks", "synthetic-eval.json")
-    assert json.loads(separate.read_text())["utterances"][0]["purpose"] == "research-evaluation"
+    miss, evaluated = json.loads(separate.read_text())["utterances"]
+    assert miss["purpose"] == "research-evaluation" and miss["boundaryMethod"] == "human-marked"
+    assert all(f["landmarks"][1448] == f["landmarks"][1452] for f in miss["frames"])
+    assert all(f["landmarks"][1448] != f["landmarks"][1452] for f in evaluated["frames"])
+    assert evaluated["purpose"] == "research-evaluation" and evaluated["boundaryMethod"] == "human-marked"
+    assert evaluated["frames"][0]["timestampMs"] == 0 and len(evaluated["frames"]) == total - 2
+    assert evaluated["segments"] == [{**kept["segments"][0], "endFrame": total - 2}]
+    assert set(evaluated) == set(kept)
+    print("Timed review, quality gates, discarded attempts, original recovery and mobile selection passed.")
     consent.uncheck()
+    assert purpose.is_disabled()
+    button("Удалить запись").first.click()
     assert purpose.is_disabled()
     button("Удалить запись").click()
     assert purpose.is_enabled()
@@ -165,6 +270,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:4173/SIGNAL/")
     parser.add_argument("--python", default=str(SERVICE / ".venv/bin/python"))
+    parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     # The CLI runs under SERVICE, but relative paths belong to the caller.
     # Keep the venv symlink intact when converting to an absolute path.
@@ -173,5 +279,5 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp, sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=shutil.which("chromium"), headless=True,
                                             args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
-        check(browser.new_page(), Path(temp), args.url, args.python)
+        check(browser.new_page(), Path(temp), args.url, args.python, args.report)
         browser.close()
