@@ -142,3 +142,36 @@ test('research viewer rejects changed counts, different models, raw fields and p
     assert.ok(check({...report,perClass:{fixture:{...row,...update}}}).length);
   }
 });
+
+test('practice counts directed top-one substitutions only, preserving previous sessions', () => {
+  const add = (old, target, ...ids) => practice.addTrial(old, target,
+    ids.length ? ids.map(id => ({id})) : null, 6);
+  let trials = add(practice.emptyTrials(), 0, 1, 0, 2);
+  const original = trials;
+  trials = add(trials, 0, 1, 2, 3);
+  trials = add(trials, 1, 0, 1, 2);
+  trials = add(trials, 0, 0, 2, 3);
+  trials = add(trials, 0);
+  assert.deepEqual(practice.substitutions(original), [{target:0, predicted:1, count:1}]);
+  assert.deepEqual(practice.substitutions(trials), [
+    {target:0, predicted:1, count:2}, {target:1, predicted:0, count:1},
+  ]);
+  assert.deepEqual(practice.substitutions(practice.emptyTrials()), []);
+});
+
+test('pilot rotates through least sampled targets, caps repeats and excludes failures', () => {
+  let trials = practice.emptyTrials();
+  const progress = () => practice.pilotProgress(trials, [2, 0]);
+  const add = id => { trials = practice.addTrial(trials, id, [{id:0},{id:1},{id:2}], 3); };
+  trials = practice.addTrial(trials, 2, null, 3);
+  add(1);
+  assert.deepEqual(progress(), {completed:0, total:6, next:2});
+  add(2);
+  assert.equal(progress().next, 0);
+  add(0);
+  assert.equal(progress().next, 2);
+  add(0); add(0); add(0);
+  assert.deepEqual(progress(), {completed:4, total:6, next:2});
+  add(2); add(2);
+  assert.deepEqual(progress(), {completed:6, total:6, next:null});
+});

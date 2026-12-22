@@ -146,6 +146,9 @@ def check(args):
         assert len(connections) == 2 and not failures, failures
         print("Mobile controls, failure isolation, language switch and lazy research route passed.")
         if args.research:
+            button("Начать серию · Rahmat").click()
+            page.get_by_text("Серия · 0 из 21", exact=True).wait_for()
+            button("Без самопроверки").click()
             page.get_by_text("Поиск по меткам и самопроверка", exact=True).click()
             search = page.get_by_label("Поиск по меткам", exact=True)
             search.fill("Раҳмат")
@@ -189,7 +192,15 @@ def check(args):
             assert not requests[prior:], requests[prior:]
             page.get_by_text("По словам и сброс счёта").click()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.get_by_text("Серия · 1 из 21", exact=True).wait_for()
+            button("Далее · Ona").click()
+            page.get_by_text("Проверяем · Ona", exact=True).wait_for()
+            retry = page.get_by_role("button", name=re.compile("^Повторить Rahmat, первым было "))
+            retry.click()
+            selected.wait_for()
             button("Сбросить счёт").click()
+            page.get_by_text("Серия · 0 из 21", exact=True).wait_for()
+            assert not retry.count()
             assert not score.count()
             button("Без самопроверки").click()
             assert not selected.count() and len(connections) == 2 and not failures, failures
