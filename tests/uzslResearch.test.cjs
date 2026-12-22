@@ -74,3 +74,37 @@ test('top three come only from finite external logits in their own index order',
   logits[1] = NaN;
   assert.throws(() => rankSuggestions(logits, spec.labels));
 });
+
+const practice = {};
+new Function('exports', ts.transpileModule(
+  fs.readFileSync(path.join(__dirname, '../src/services/research/practice.ts'), 'utf8'),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }
+).outputText)(practice);
+
+test('suggests only literal matches in the external checkpoint, excluding control signs', () => {
+  const pilot = require('../src/data/uzslPilot.json');
+  const selected = practice.pilotSuggestions(spec.labels, pilot);
+  assert.deepEqual(selected.map(id => spec.labels[id]), ['Rahmat','Ona','Ota','Non','Uy','Dori','Tez yordam']);
+  assert.deepEqual(practice.pilotSuggestions(['Bugun', 'Telefon', 'Rahmat!'], pilot), []);
+});
+
+test('local self-checks keep top 1, top 3, misses and unusable captures distinct', () => {
+  const first = practice.emptyTrials();
+  const ids = values => values.map(id => ({id}));
+  const a = practice.addTrial(first, 0, ids([0, 1, 2]), 1456);
+  const b = practice.addTrial(a, 0, ids([432, 1455, 0]), 1456);
+  assert.deepEqual(b.last, {target: 0, rank: 3});
+  const c = practice.addTrial(b, 0, ids([1, 2, 3]), 1456);
+  assert.equal(c.last.rank, 0);
+  const d = practice.addTrial(c, 1, null, 1456);
+  assert.equal(d.last.rank, null);
+  assert.deepEqual(d.totals, {scored: 3, first: 1, inThree: 2, failed: 1});
+  assert.deepEqual(d.byTarget.get(0), {scored: 3, first: 1, inThree: 2, failed: 0});
+  assert.deepEqual(d.byTarget.get(1), {scored: 0, first: 0, inThree: 0, failed: 1});
+  assert.deepEqual(first, practice.emptyTrials());
+  assert.equal(a.totals.scored, 1);
+  for (const bad of [[1, 2], [1, 1, 2], [-1, 2, 3], [1, 2, 1456]]) {
+    assert.throws(() => practice.addTrial(first, 0, ids(bad), 1456));
+  }
+  assert.throws(() => practice.addTrial(first, 1.5, ids([1, 2, 3]), 1456));
+});

@@ -6,12 +6,13 @@ import { cameraService } from '../services/camera';
 import { handTrackingService } from '../services/handTracking';
 import { loadResearchModel } from '../services/research/classifier';
 import { normalizeFrame } from '../services/research/motion';
+import { ResearchPractice } from '../components/ResearchPractice';
+import { addTrial, emptyTrials } from '../services/research/practice';
 import { validateUzslLandmarkDataset, type UzslLandmarkDataset } from '../services/uzslLandmarkDataset';
 
 type Classifier = Awaited<ReturnType<typeof loadResearchModel>>;
 type Suggestion = { id: number; word: string };
 const message = (error: unknown) => error instanceof Error ? error.message : 'Повторите попытку.';
-const normalize = (text: string) => text.toLocaleLowerCase('uz').replace(/[‘’ʻʼ`]/g, "'");
 
 export default function UzSLResearchPage() {
   const controller = useRef<AbortController>();
@@ -28,11 +29,12 @@ export default function UzSLResearchPage() {
   const [hands, setHands] = useState(0);
   const [count, setCount] = useState(0);
   const [error, setError] = useState('');
-  const [query, setQuery] = useState('');
+  const [target, setTarget] = useState<number | null>(null);
+  const [trials, setTrials] = useState(emptyTrials);
+  const trialTarget = useRef<number | null>(null);
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [decision, setDecision] = useState('');
   const [copied, setCopied] = useState(false);
-  const matches = spec.labels.filter((word) => normalize(word).includes(normalize(query.trim())));
 
   useEffect(() => () => {
     controller.current?.abort();
@@ -141,13 +143,15 @@ export default function UzSLResearchPage() {
 
   function start() {
     clear();
+    trialTarget.current = target;
     capture.current = [];
     lastTime.current = -Infinity;
     setCount(0);
     setPhase('recording');
   }
 
-  async function recognize(sequence: Float32Array[]) {
+  async function recognize(sequence: Float32Array[], expected = trialTarget.current) {
+    trialTarget.current = null;
     capture.current = null;
     setTimed(false);
     setCamera(false);
@@ -155,8 +159,13 @@ export default function UzSLResearchPage() {
     setPhase('running');
     try {
       if (!engine.current) throw new Error('Сначала загрузите модель.');
-      setSuggestions(await engine.current.predict(sequence));
+      const result = await engine.current.predict(sequence);
+      if (controller.current?.signal.aborted) return;
+      setSuggestions(result);
+      if (expected !== null) setTrials(old => addTrial(old, expected, result, spec.labels.length));
     } catch (cause) {
+      if (controller.current?.signal.aborted) return;
+      if (expected !== null) setTrials(old => addTrial(old, expected, null, spec.labels.length));
       setError(message(cause));
     } finally {
       sequence.length = 0;
@@ -176,7 +185,7 @@ export default function UzSLResearchPage() {
       const signs = dataset.utterances.flatMap((u) => u.segments.filter((s) => s.kind === 'sign')
         .map((s) => u.frames.slice(s.startFrame, s.endFrame)));
       if (signs.length !== 1) throw new Error('Выберите экспорт с одним размеченным жестом.');
-      await recognize(signs[0].map((frame) => normalizeFrame(frame.landmarks)));
+      await recognize(signs[0].map((frame) => normalizeFrame(frame.landmarks)), null);
     } catch (cause) {
       setError(message(cause));
       setPhase('ready');
@@ -189,8 +198,11 @@ export default function UzSLResearchPage() {
       <header className="space-y-3">
         <p className="font-mono text-xs uppercase tracking-[.22em] text-green-400">UzSL · Эксперимент</p>
         <h1 className="text-4xl font-semibold sm:text-5xl">Один жест <span className="text-green-400">за раз</span></h1>
-        <p className="max-w-2xl text-white/70">Покажите жест целиком и проверьте три подсказки. У этой модели 1 456 меток. Точность для новых участников пока неизвестна. Даже если жест незнаком, модель предложит варианты.</p>
+        <p className="max-w-2xl text-white/70">Покажите жест целиком и проверьте три подсказки. У этой модели 1 456 меток. Точность для новых участников пока неизвестна. Даже если жест незнаком, модель предложит варианты. Не полагайтесь на неё в экстренной ситуации.</p>
       </header>
+      <ResearchPractice target={target} disabled={camera || busy} trials={trials}
+        onSelect={id => { clear(); setTarget(id); }}
+        onReset={() => setTrials(emptyTrials())} />
       <div className="grid gap-5 lg:grid-cols-[1.35fr_1fr]">
         <section className="space-y-4 rounded-3xl border border-white/15 bg-black/80 p-5">
           <div className="flex items-center justify-between gap-3">
@@ -236,7 +248,7 @@ export default function UzSLResearchPage() {
                     capture.current = null; setTimed(false); setCamera(false); setPhase('ready');
                   }}>Выключить камеру</button>
                 </div>}
-              {!camera && <label className="block text-sm text-white/70">Или откройте локальный JSON с одним жестом из SIGNAL с разрешения участника
+              {!camera && <label className="block text-sm text-white/70">Или откройте локальный JSON с одним жестом из SIGNAL с разрешения участника. Файлы в самопроверке не учитываются.
                 <input type="file" accept=".json" className="mt-2 block w-full" disabled={busy} onChange={(event) => {
                   const file = event.target.files?.[0];
                   event.target.value = '';
@@ -263,12 +275,6 @@ export default function UzSLResearchPage() {
           }}>{copied ? 'Скопировано' : 'Скопировать'}</button>}
         </section>
       </div>
-      <details className="rounded-2xl border border-white/15 p-5">
-        <summary className="cursor-pointer">Поиск по меткам модели</summary>
-        <input className="input mt-4 w-full" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Поиск по меткам" placeholder="Например, Rahmat" />
-        <p className="my-3 text-sm text-white/60">Найдено: {matches.length}. Совпадение текста не доказывает распознавание.</p>
-        <ul className="max-h-56 overflow-y-auto text-sm sm:columns-2">{matches.map((word) => <li key={word}>{word}</li>)}</ul>
-      </details>
       <p className="text-sm leading-relaxed text-white/65">
         <a className="underline" href="https://github.com/sayfullo1994sm-byte/uzbek-sign-language-ai/tree/2fec9468f37f772b16a35a81cd3cf8d8aa7d15c6">Модель Sayfullo Bo‘rixonzoda</a> · <a className="underline" href={import.meta.env.BASE_URL + 'licenses/uzsl-research-mit.txt'}>MIT</a>. Результаты не добавляются в основной словарь. <Link className="underline" to="/learn">К 50 базовым жестам</Link>
       </p>

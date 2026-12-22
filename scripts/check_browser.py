@@ -36,6 +36,23 @@ navigator.mediaDevices.getUserMedia = async (constraints) => {
 """
 
 
+def example_export():
+    # This synthetic, in-memory example exercises inference only. It is never sent to training.
+    frames = []
+    for i in range(12):
+        landmarks = [(n % 19 + i + 1) / 100 for n in range(1662)]
+        landmarks[1448], landmarks[1452] = .4, .6
+        frames.append(dict(timestampMs=i * 100, handCount=2, landmarks=landmarks))
+    record = dict(id="synthetic-test", createdAt="2026-12-10T00:00:00Z", participantId="test-only",
+                  sessionId="test-only", consentConfirmed=True, synthetic=True, language="uzsl",
+                  source="SIGNAL browser landmark recorder", boundaryMethod="human-marked",
+                  nominalSampleRateHz=10, frames=frames, segments=[
+                      dict(startFrame=0, endFrame=len(frames), kind="sign", gloss="test_only")])
+    data = dict(schema="signal.uzsl.landmarks", schemaVersion=1, synthetic=True,
+                vectorSize=1662, exportedAt=record["createdAt"], utterances=[record])
+    return dict(name="synthetic.json", mimeType="application/json", buffer=json.dumps(data).encode())
+
+
 def check(args):
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
@@ -129,12 +146,25 @@ def check(args):
         assert len(connections) == 2 and not failures, failures
         print("Mobile controls, failure isolation, language switch and lazy research route passed.")
         if args.research:
+            page.get_by_text("Поиск по меткам и самопроверка", exact=True).click()
+            search = page.get_by_label("Поиск по меткам", exact=True)
+            search.fill("Раҳмат")
+            button("Проверить слово Rahmat").click()
+            selected = page.get_by_text("Проверяем · Rahmat", exact=True)
+            selected.wait_for()
+            if args.report:
+                page.screenshot(path=str(args.report / "practice-mobile.png"), full_page=True)
+            assert not [url for _, url in requests if url.endswith("sign_model.pth")]
             button("Загрузить модель").click()
             button("Включить камеру").click()
+            selected.click()
+            assert search.is_disabled() and button("Без самопроверки").is_disabled()
+            selected.click()
             button("По таймеру").click()
             page.get_by_role("timer").wait_for()
             button("Выключить камеру").click()
             assert not page.locator("video").count()
+            assert not page.get_by_text(re.compile("Сравнений [0-9]")).count()
             page.wait_for_function("testTracks.every(t => t.readyState === 'ended')")
             button("Включить камеру").click()
             button("По таймеру").click()
@@ -145,8 +175,25 @@ def check(args):
             assert page.evaluate("testTracks.every(t => t.readyState === 'ended')")
             button("Ничего не подходит").click()
             page.get_by_text("Варианты отклонены.", exact=True).wait_for()
-            assert not failures, failures
-            print("Timed research capture, cancellation, top three, manual rejection and camera cleanup passed.")
+            score = page.get_by_text(re.compile("^Сравнений 1"))
+            score.wait_for()
+            before = score.inner_text()
+            if args.report:
+                page.screenshot(path=str(args.report / "practice-counts.png"), full_page=True)
+            prior = len(requests)
+            for _ in range(2):
+                page.locator('main input[accept=".json"]').set_input_files(example_export())
+                page.locator('main button[aria-pressed]').first.wait_for()
+                assert score.inner_text() == before
+                button("Ничего не подходит").click()
+            assert not requests[prior:], requests[prior:]
+            page.get_by_text("По словам и сброс счёта").click()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            button("Сбросить счёт").click()
+            assert not score.count()
+            button("Без самопроверки").click()
+            assert not selected.count() and len(connections) == 2 and not failures, failures
+            print("Research timer, cancellation, local preselection, counters, file exclusion and cleanup passed.")
         browser.close()
 
 
