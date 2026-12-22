@@ -35,9 +35,10 @@ async function run() {
     process.stdout.write('ready\n');
     for await (const line of input) {
       const frames = JSON.parse(line).map(geometry.normalizeFrame);
-      if (frames.length < 8 || frames.length > 300) throw new Error('Invalid frame count');
-      if (frames.filter(frame => Number.isFinite(frame[44])).length < frames.length * .75) {
-        process.stdout.write('null\n'); // Not enough visible pose landmarks for this model.
+      const { issue } = geometry.motionQuality(frames);
+      if (issue === 'length') throw new Error('Invalid frame count');
+      if (issue) {
+        process.stdout.write('null\n'); // Count unusable attempts separately from wrong predictions.
         continue;
       }
       const tensor = new ort.Tensor('float32', geometry.buildMotion(frames), [1, 60, 600]);

@@ -113,7 +113,11 @@ def check(page, directory, url, python):
     page.get_by_label("Класс жеста").select_option("rahmat")
     consent.check()
     assert page.evaluate("testTracks.every(t => t.readyState === 'ended')")
+    page.evaluate("window.testCollapsedShoulders = true")
     button("Включить камеру").click()
+    page.get_by_text("Покажите оба плеча.", exact=False).wait_for()
+    page.evaluate("window.testCollapsedShoulders = false")
+    page.get_by_text("Плечи отслеживаются.", exact=True).wait_for()
     start.click()
     page.get_by_text(re.compile(r"Запись активна.*\b[1-9]\d+ кадров")).wait_for()
     button("Завершить").click()
@@ -162,6 +166,10 @@ if __name__ == "__main__":
     parser.add_argument("--url", default="http://127.0.0.1:4173/SIGNAL/")
     parser.add_argument("--python", default=str(SERVICE / ".venv/bin/python"))
     args = parser.parse_args()
+    # The CLI runs under SERVICE, but relative paths belong to the caller.
+    # Keep the venv symlink intact when converting to an absolute path.
+    if Path(args.python).is_file():
+        args.python = str(Path(args.python).absolute())
     with tempfile.TemporaryDirectory() as temp, sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=shutil.which("chromium"), headless=True,
                                             args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])

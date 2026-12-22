@@ -3,6 +3,7 @@
 const EYES = [33, 133, 159, 145, 362, 263, 386, 374, 70, 105, 107, 300, 334, 336];
 const WIDTH = 300;
 const STEPS = 60; // Private to the external CNN/GRU, not the SIGNAL 32-frame buffer.
+const MIN_SPAN = 0.05;
 
 export function normalizeFrame(raw: readonly number[]): Float32Array {
   if (raw.length !== 1662 || !raw.every(Number.isFinite)) throw new Error('Повреждённый кадр.');
@@ -12,7 +13,7 @@ export function normalizeFrame(raw: readonly number[]): Float32Array {
   const x = hasPose ? (pose[44] + pose[48]) / 2 : 0.5;
   const y = hasPose ? (pose[45] + pose[49]) / 2 : 0.5;
   const span = Math.hypot(pose[44] - pose[48], pose[45] - pose[49]);
-  const scale = span > 0.05 ? span : 1;
+  const scale = span > MIN_SPAN ? span : 1;
   const write = (offset: number, points: readonly number[], stride: number) => {
     if (!points.some(Boolean)) return;
     for (let i = 0; i < points.length; i += stride) {
@@ -30,16 +31,43 @@ export function normalizeFrame(raw: readonly number[]): Float32Array {
   return frame;
 }
 
+export type MotionQuality = {
+  frames: number;
+  visible: number;
+  shoulders: number;
+  issue: 'length' | 'hands' | 'shoulders' | null;
+};
+
+export function hasShoulderScale(frame: Float32Array): boolean {
+  // After normalization the distance is 1 if the two shoulders provided the
+  // reference scale. With the fallback it is at most MIN_SPAN, or NaN with no pose.
+  return Math.hypot(frame[44] - frame[48], frame[45] - frame[49]) > 0.99;
+}
+
+export function motionQuality(frames: readonly Float32Array[]): MotionQuality {
+  const n = frames.length;
+  let visible = 0;
+  let shoulders = 0;
+  for (const frame of frames) {
+    if (Number.isFinite(frame[132]) || Number.isFinite(frame[195])) visible++;
+    if (hasShoulderScale(frame)) shoulders++;
+  }
+  const issue = n < 8 || n > 300 || frames.some(f => f.length !== WIDTH) ? 'length'
+    : visible < 8 || visible < n * .75 ? 'hands'
+    : shoulders < n * .75 ? 'shoulders' : null;
+  return { frames: n, visible, shoulders, issue };
+}
+
 export function buildMotion(frames: readonly Float32Array[]): Float32Array {
-  if (frames.length < 8 || frames.length > 300 || frames.some((f) => f.length !== WIDTH)) {
+  const { issue } = motionQuality(frames);
+  if (issue === 'length') {
     throw new Error('Нужно от 8 до 300 кадров одного жеста.');
   }
-  const visible = frames.filter((f) => Number.isFinite(f[132]) || Number.isFinite(f[195])).length;
-  if (visible < 8 || visible / frames.length < 0.75) {
+  if (issue === 'hands') {
     throw new Error('Руки плохо видны. Держите их в кадре и повторите жест.');
   }
-  if (frames.filter((f) => Number.isFinite(f[44])).length < frames.length * 0.75) {
-    throw new Error('Отойдите от камеры, чтобы были видны плечи.');
+  if (issue === 'shoulders') {
+    throw new Error('Не удалось определить расстояние между плечами. Встаньте лицом к камере, покажите оба плеча и повторите жест.');
   }
   const motion = new Float32Array(STEPS * WIDTH * 2);
   const channel = new Float32Array(frames.length);

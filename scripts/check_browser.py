@@ -21,6 +21,8 @@ window.Holistic = class {
   async send({image}) {
     const hand = Array.from({length:21}, (_,i) => ({x:.2+i/60, y:.4+i/80, z:.1}));
     const pose = Array.from({length:33}, (_,i) => ({x:.25+i/70, y:.5, z:0, visibility:1}));
+    pose[11].x = .4;
+    pose[12].x = window.testCollapsedShoulders ? .4 : .6;
     this.notify({image, leftHandLandmarks:hand, rightHandLandmarks:hand, poseLandmarks:pose});
   }
 };
@@ -159,7 +161,19 @@ def check(args):
                 page.screenshot(path=str(args.report / "practice-mobile.png"), full_page=True)
             assert not [url for _, url in requests if url.endswith("sign_model.pth")]
             button("Загрузить модель").click()
+            page.evaluate("window.testCollapsedShoulders = true")
             button("Включить камеру").click()
+            page.get_by_text("Повернитесь к камере", exact=False).wait_for()
+            assert button("Начать").is_disabled()
+            button("По таймеру").click()
+            page.get_by_text("Не удалось определить расстояние", exact=False).wait_for()
+            page.get_by_text(re.compile("С плечами 0 из [1-9]")).wait_for()
+            page.get_by_text(re.compile("Сравнений 0 .*Без результата 1")).wait_for()
+            assert not page.locator("main button[aria-pressed]").count()
+            assert page.evaluate("testTracks.every(t => t.readyState === 'ended')")
+            page.evaluate("window.testCollapsedShoulders = false")
+            button("Включить камеру").click()
+            page.get_by_text("Руки и плечи отслеживаются.", exact=True).wait_for()
             selected.click()
             assert search.is_disabled() and button("Без самопроверки").is_disabled()
             selected.click()
@@ -167,7 +181,8 @@ def check(args):
             page.get_by_role("timer").wait_for()
             button("Выключить камеру").click()
             assert not page.locator("video").count()
-            assert not page.get_by_text(re.compile("Сравнений [0-9]")).count()
+            page.get_by_text(re.compile("Сравнений 0 .*Без результата 1")).wait_for()
+            assert not page.get_by_text("Качество записи", exact=False).count()
             page.wait_for_function("testTracks.every(t => t.readyState === 'ended')")
             button("Включить камеру").click()
             button("По таймеру").click()

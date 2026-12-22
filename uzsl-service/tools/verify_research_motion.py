@@ -78,7 +78,9 @@ def verify(path):
             assert actual == expected, f"Prediction mismatch for synthetic probe {index}"
         raw[:, 1404:1536] = 0
         assert predict([{"landmarks": frame.tolist()} for frame in raw]) is None
-    print(f"{len(lengths)} synthetic raw-to-top-three probes matched PyTorch. Missing pose rejected.")
+        raw[:, 1404] = .5
+        assert predict([{"landmarks": frame.tolist()} for frame in raw]) is None
+    print(f"{len(lengths)} synthetic raw-to-top-three probes matched PyTorch. Missing pose and collapsed shoulders rejected.")
 
 
 if __name__ == "__main__":

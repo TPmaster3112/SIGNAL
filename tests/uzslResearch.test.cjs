@@ -175,3 +175,33 @@ test('pilot rotates through least sampled targets, caps repeats and excludes fai
   add(2); add(2);
   assert.deepEqual(progress(), {completed:6, total:6, next:null});
 });
+
+test('research capture requires a usable shoulder reference, not just any pose point', () => {
+  const ok = normalizeFrame(frame());
+  const partial = frame();
+  partial.fill(0, 1448, 1456);
+  partial[1404] = .5;
+  const bad = normalizeFrame(partial);
+  const tiny = frame();
+  tiny[1452] = .28;
+  const shortSpan = normalizeFrame(tiny);
+  const atLimit = [...Array(6).fill(ok), bad, shortSpan];
+  assert.deepEqual(api.motionQuality(atLimit), {frames: 8, visible: 8, shoulders: 6, issue: null});
+  assert.equal(buildMotion(atLimit).length, 36000);
+  const insufficient = [...atLimit, bad];
+  assert.equal(api.motionQuality(insufficient).issue, 'shoulders');
+  assert.throws(() => buildMotion(insufficient), /плеч/);
+  assert.equal(api.motionQuality([]).issue, 'length');
+  assert.equal(api.motionQuality(Array(301).fill(ok)).issue, 'length');
+});
+
+test('research quality counts either hand once per frame without rounding the 75 percent gate', () => {
+  const left = normalizeFrame(frame().fill(0, 1536, 1599));
+  const right = normalizeFrame(frame().fill(0, 1599));
+  const missing = normalizeFrame(frame().fill(0, 1536));
+  const atLimit = [...Array(5).fill(left), ...Array(4).fill(right), ...Array(3).fill(missing)];
+  assert.deepEqual(api.motionQuality(atLimit), {frames:12, visible:9, shoulders:12, issue:null});
+  assert.equal(api.motionQuality([...atLimit, missing]).issue, 'hands');
+  assert.equal(api.motionQuality([...Array(7).fill(left), missing]).issue, 'hands');
+  assert.throws(() => buildMotion([...atLimit, missing]), /Руки/);
+});

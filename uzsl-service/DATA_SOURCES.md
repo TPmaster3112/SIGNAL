@@ -39,6 +39,8 @@ This document records the verified dataset access and licensing investigation fo
 
 8. **Другие проверенные проекты**. [Tilo](https://github.com/wonmortech/tilouz/tree/579ff02b83f916fdb7021d9b6433174c412bec9a) описывает будущий сбор открытого корпуса. В просмотренном дереве [uzsl-bench](https://github.com/MohinaRustamova/uzsl-bench/tree/f40b506f11da4e5cbaf828013390e48739203220) находятся только README, LICENSE и настройки Git. В [UZ_SL_TRSANSLATOR](https://github.com/bekfurr/UZ_SL_TRSANSLATOR/tree/7e8da0bdd7316581f861a30f23a3e257290aa4cb) используется отдельная модель случайного леса, иной формат входов и случайное разбиение примеров. Подтверждение согласий и независимой оценки по людям для SIGNAL отсутствует. Сторонние pickle-файлы не исполнялись.
 
+9. **IshoraAI**. В [описании](https://github.com/marimovDEV/tarjimon-pro-backend/tree/9c98fd2e1b8041590a0ccd032c6c25ca3a8afa1d) есть пометка MIT для проекта. [Метаданные](https://github.com/marimovDEV/tarjimon-pro-backend/blob/9c98fd2e1b8041590a0ccd032c6c25ca3a8afa1d/ai_models/lstm_meta.json) относятся к 89 классам с 30 кадрами по 126 признаков двух кистей. [Скрипт](https://github.com/marimovDEV/tarjimon-pro-backend/blob/9c98fd2e1b8041590a0ccd032c6c25ca3a8afa1d/scripts/train_gesture_lstm.py#L260-L271) применяет исходные примеры и для обучения с преобразованиями, и для проверки. Независимая оценка по людям и разрешения участников на повторное обучение SIGNAL не подтверждены. Просмотрены текст, код и метаданные. Веса и координаты не импортированы.
+
 ## Статус прав и данных
 
 - В основной модели 50 исходных классов с индексами от 0 до 49. Путь к исходным весам закреплён за конкретной версией. Веса не включены в Git и сборку Pages. Права на перераспространение требуют отдельной проверки.

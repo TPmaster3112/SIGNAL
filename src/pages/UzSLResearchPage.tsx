@@ -5,7 +5,7 @@ import { readAndValidateJsonFile } from '../services/uzslJsonIo';
 import { cameraService } from '../services/camera';
 import { handTrackingService } from '../services/handTracking';
 import { loadResearchModel } from '../services/research/classifier';
-import { normalizeFrame } from '../services/research/motion';
+import { hasShoulderScale, motionQuality, normalizeFrame, type MotionQuality } from '../services/research/motion';
 import { ResearchPractice } from '../components/ResearchPractice';
 import { addTrial, emptyTrials } from '../services/research/practice';
 import { validateUzslLandmarkDataset, type UzslLandmarkDataset } from '../services/uzslLandmarkDataset';
@@ -27,7 +27,8 @@ export default function UzSLResearchPage() {
   const [seconds, setSeconds] = useState(3);
   const [tracking, setTracking] = useState(false);
   const [hands, setHands] = useState(0);
-  const [count, setCount] = useState(0);
+  const [shoulders, setShoulders] = useState(false);
+  const [quality, setQuality] = useState<MotionQuality | null>(null);
   const [error, setError] = useState('');
   const [target, setTarget] = useState<number | null>(null);
   const [trials, setTrials] = useState(emptyTrials);
@@ -50,6 +51,8 @@ export default function UzSLResearchPage() {
       setError(reason);
       setCamera(false);
       capture.current = null;
+      trialTarget.current = null;
+      setQuality(null);
       setTimed(false);
       setPhase((p) => p === 'recording' || p === 'preparing' ? 'ready' : p);
     };
@@ -61,11 +64,14 @@ export default function UzSLResearchPage() {
       setHands(frame.hands.length);
       if (canvas.current && video.current) handTrackingService.drawLandmarks(canvas.current, video.current);
       const buffer = capture.current;
-      if (!buffer || !frame.signVector || frame.timestamp - lastTime.current < 100 || buffer.length >= 300) return;
+      if (!frame.signVector || frame.timestamp - lastTime.current < 100) return;
       try {
-        buffer.push(normalizeFrame(frame.signVector));
+        const normalized = normalizeFrame(frame.signVector);
+        setShoulders(hasShoulderScale(normalized));
         lastTime.current = frame.timestamp;
-        setCount(buffer.length);
+        if (!buffer || buffer.length >= 300) return;
+        buffer.push(normalized);
+        setQuality(motionQuality(buffer));
         if (buffer.length === 300) void recognize(buffer);
       } catch (cause) {
         stop(message(cause));
@@ -97,6 +103,8 @@ export default function UzSLResearchPage() {
       cameraService.stop();
       setTracking(false);
       setHands(0);
+      setShoulders(false);
+      lastTime.current = -Infinity;
     };
   }, [camera]);
 
@@ -135,6 +143,7 @@ export default function UzSLResearchPage() {
   }
 
   function clear() {
+    setQuality(null);
     setDecision('');
     setCopied(false);
     setSuggestions([]);
@@ -146,7 +155,6 @@ export default function UzSLResearchPage() {
     trialTarget.current = target;
     capture.current = [];
     lastTime.current = -Infinity;
-    setCount(0);
     setPhase('recording');
   }
 
@@ -156,6 +164,7 @@ export default function UzSLResearchPage() {
     setTimed(false);
     setCamera(false);
     clear();
+    setQuality(motionQuality(sequence));
     setPhase('running');
     try {
       if (!engine.current) throw new Error('Сначала загрузите модель.');
@@ -202,7 +211,7 @@ export default function UzSLResearchPage() {
       </header>
       <ResearchPractice target={target} disabled={camera || busy} trials={trials}
         onSelect={id => { clear(); setTarget(id); }}
-        onReset={() => setTrials(emptyTrials())} />
+        onReset={() => { clear(); setTrials(emptyTrials()); }} />
       <div className="grid gap-5 lg:grid-cols-[1.35fr_1fr]">
         <section className="space-y-4 rounded-3xl border border-white/15 bg-black/80 p-5">
           <div className="flex items-center justify-between gap-3">
@@ -231,21 +240,31 @@ export default function UzSLResearchPage() {
                     {phase === 'preparing' ? 'Старт через ' : 'Показывайте · '}{seconds} с
                   </strong>}
                 </div>
-                <p className="text-sm text-white/75">{tracking ? 'Видно рук: ' + hands : 'Запуск камеры и MediaPipe…'}{phase === 'recording' && ' · Кадры: ' + count + '/300'}</p>
+                <p className="text-sm text-white/75">{tracking ? 'Видно рук: ' + hands : 'Запуск камеры и MediaPipe…'}{phase === 'recording' && ' · Кадры: ' + (quality?.frames ?? 0) + '/300'}</p>
+                {tracking && <p role="status" className={shoulders && hands ? 'text-sm text-green-300' : 'text-sm text-amber-200'}>
+                  {!shoulders ? 'Повернитесь к камере так, чтобы были видны оба плеча.'
+                    : !hands ? 'Покажите руки в кадре.' : 'Руки и плечи отслеживаются.'}
+                </p>}
               </>}
+              {quality && <div className="rounded-xl border border-white/15 p-3 text-sm">
+                <p className="font-medium">Качество записи · {quality.frames} кадров</p>
+                <p className="text-white/75">С рукой {quality.visible} из {quality.frames} · С плечами {quality.shoulders} из {quality.frames}</p>
+                {quality.issue && <p className="mt-1 text-amber-200">Нужно хотя бы 8 кадров с рукой. Минимум для рук и для плеч — 75% кадров.</p>}
+              </div>}
               <p className="text-sm text-white/70">Держите руки и плечи в кадре. Таймер даст 3 секунды на подготовку и 3 секунды на один жест. Вручную нажмите «Начать» и «Завершить». После записи камера выключится. Для отслеживания загружается MediaPipe с jsDelivr.</p>
               {!camera ? <button className="btn btn-accent w-full" disabled={busy} onClick={() => { clear(); setCamera(true); }}>Включить камеру</button> :
                 <div className="flex flex-wrap gap-3">
                   {phase === 'recording' ?
-                    <button className="btn btn-accent" disabled={count < 8} onClick={() => void recognize(capture.current ?? [])}>Завершить</button> :
+                    <button className="btn btn-accent" disabled={(quality?.frames ?? 0) < 8} onClick={() => void recognize(capture.current ?? [])}>Завершить</button> :
                     phase === 'ready' && <>
                       <button className="btn btn-accent" disabled={!tracking} onClick={() => {
                         clear(); setSeconds(3); setTimed(true); setPhase('preparing');
                       }}>По таймеру</button>
-                      <button className="btn btn-outline" disabled={!tracking || hands === 0} onClick={start}>Начать</button>
+                      <button className="btn btn-outline" disabled={!tracking || !shoulders || hands === 0} onClick={start}>Начать</button>
                     </>}
                   <button className="btn btn-outline" onClick={() => {
-                    capture.current = null; setTimed(false); setCamera(false); setPhase('ready');
+                    capture.current = null; trialTarget.current = null; setQuality(null);
+                    setTimed(false); setCamera(false); setPhase('ready');
                   }}>Выключить камеру</button>
                 </div>}
               {!camera && <label className="block text-sm text-white/70">Или откройте локальный JSON с одним жестом из SIGNAL с разрешения участника. Файлы в самопроверке не учитываются.

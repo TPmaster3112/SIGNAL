@@ -4,6 +4,7 @@ import { hashCanonicalObject } from '../services/uzslHash';
 import { readAndValidateJsonFile } from '../services/uzslJsonIo';
 import { cameraService } from '../services/camera';
 import { handTrackingService, type HandTrackingResult } from '../services/handTracking';
+import { hasShoulderScale, normalizeFrame } from '../services/research/motion';
 import { UZSL_50_WORDS } from '../data/uzslVocabulary';
 import {
   buildUzslLandmarkDataset,
@@ -385,6 +386,10 @@ export default function UzSLDataCollectionPage() {
           <p className="text-sm text-white/55" aria-live="polite">
             {tracking ? `Кадр отслеживания готов · обнаружено рук: ${tracking.hands.length}` : 'Ожидание камеры и MediaPipe…'}
           </p>
+          {forEvaluation && tracking?.signVector && <p role="status" className="text-sm text-white/80">
+            {hasShoulderScale(normalizeFrame(tracking.signVector)) ? 'Плечи отслеживаются.'
+              : 'Покажите оба плеча. Для оценки модели расстояние между ними должно определяться минимум в 75% кадров жеста.'}
+          </p>}
         </div>
 
         <div className="space-y-4 rounded-2xl border border-white/10 bg-white/[0.035] p-4 sm:p-5">
