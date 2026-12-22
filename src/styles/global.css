@@ -1,4 +1,6 @@
-@import url('https://fonts.googleapis.com/css2?family=Syne:wght@300;400;500;600;700;800&family=Space+Grotesk:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+@import '@fontsource-variable/syne/index.css';
+@import '@fontsource-variable/space-grotesk/index.css';
+@import '@fontsource-variable/jetbrains-mono/index.css';
 
 @tailwind base;
 @tailwind components;
@@ -22,7 +24,7 @@
 
   body {
     @apply bg-black text-white;
-    font-family: 'Space Grotesk', 'JetBrains Mono', system-ui, sans-serif;
+    font-family: 'Space Grotesk Variable', 'JetBrains Mono Variable', system-ui, sans-serif;
     font-size: 1rem;
     line-height: 1.6;
     letter-spacing: 0.01em;
@@ -38,7 +40,7 @@
   }
 
   h1, h2, h3, h4, h5, h6 {
-    font-family: 'Syne', 'Space Grotesk', system-ui, sans-serif;
+    font-family: 'Syne Variable', 'Space Grotesk Variable', system-ui, sans-serif;
     font-weight: 600;
     line-height: 1.05;
     letter-spacing: -0.03em;
@@ -53,16 +55,16 @@
   h6 { font-size: clamp(1rem, 2vw, 1.25rem); }
 
   p, span, div, a, button, input, textarea, label {
-    font-family: 'Space Grotesk', system-ui, sans-serif;
+    font-family: 'Space Grotesk Variable', system-ui, sans-serif;
   }
 
   code, pre, kbd, samp {
-    font-family: 'JetBrains Mono', monospace;
+    font-family: 'JetBrains Mono Variable', monospace;
     font-size: 0.9em;
   }
 
   .font-hero {
-    font-family: 'Syne', system-ui, sans-serif;
+    font-family: 'Syne Variable', system-ui, sans-serif;
     font-weight: 700;
     letter-spacing: -0.04em;
     line-height: 1.0;
@@ -112,7 +114,7 @@
      fully rounded; borderless variants get a soft halo instead of a frame. */
   .btn {
     @apply inline-flex items-center justify-center gap-2 font-semibold transition-all duration-200 ease-out;
-    font-family: 'Space Grotesk', system-ui, sans-serif;
+    font-family: 'Space Grotesk Variable', system-ui, sans-serif;
     font-size: 0.875rem;
     letter-spacing: 0.02em;
     padding: 0.75rem 1.5rem;
@@ -415,7 +417,7 @@
   }
 
   .language-hero h1 {
-    font-family: 'Syne', system-ui, sans-serif;
+    font-family: 'Syne Variable', system-ui, sans-serif;
     font-size: clamp(2.5rem, 5vw, 4.5rem);
     line-height: 1.02;
     letter-spacing: -0.04em;
@@ -448,7 +450,7 @@
     border-radius: 9999px;
     background: rgba(255, 255, 255, 0.04);
     color: rgba(255, 255, 255, 0.6);
-    font-family: 'JetBrains Mono', monospace;
+    font-family: 'JetBrains Mono Variable', monospace;
     font-size: 0.7rem;
     letter-spacing: 0.08em;
   }
@@ -492,7 +494,7 @@
     outline: none;
     background: transparent;
     color: #ffffff;
-    font-family: 'Space Grotesk', system-ui, sans-serif;
+    font-family: 'Space Grotesk Variable', system-ui, sans-serif;
     font-size: 1rem;
   }
 
@@ -503,7 +505,7 @@
   .language-search kbd {
     flex-shrink: 0;
     color: rgba(255, 255, 255, 0.45);
-    font-family: 'JetBrains Mono', monospace;
+    font-family: 'JetBrains Mono Variable', monospace;
     font-size: 0.7rem;
     letter-spacing: 0.08em;
     white-space: nowrap;
@@ -591,7 +593,7 @@
 
   .language-region {
     color: rgba(255, 255, 255, 0.45);
-    font-family: 'JetBrains Mono', monospace;
+    font-family: 'JetBrains Mono Variable', monospace;
     font-size: 0.68rem;
     letter-spacing: 0.08em;
     text-transform: uppercase;
@@ -601,7 +603,7 @@
   .language-local {
     margin-top: 1rem;
     color: #86efac;
-    font-family: 'JetBrains Mono', monospace;
+    font-family: 'JetBrains Mono Variable', monospace;
     font-size: 0.72rem;
     letter-spacing: 0.12em;
     text-transform: uppercase;
@@ -650,7 +652,7 @@
     gap: 0.5rem;
     margin-bottom: 1.25rem;
     color: rgba(255, 255, 255, 0.55);
-    font-family: 'JetBrains Mono', monospace;
+    font-family: 'JetBrains Mono Variable', monospace;
     font-size: 0.72rem;
     letter-spacing: 0.18em;
     text-transform: uppercase;
@@ -687,7 +689,7 @@
 
   .input {
     @apply w-full text-white placeholder:text-white/40;
-    font-family: 'Space Grotesk', system-ui, sans-serif;
+    font-family: 'Space Grotesk Variable', system-ui, sans-serif;
     font-size: 1rem;
     padding: 0.875rem 1.25rem;
     border: 1px solid rgba(255, 255, 255, 0.1);
@@ -786,7 +788,7 @@
     border: 1px solid rgba(255, 255, 255, 0.08);
     box-shadow: 0 20px 60px rgba(0, 0, 0, 0.7);
     color: white;
-    font-family: 'Space Grotesk', system-ui, sans-serif;
+    font-family: 'Space Grotesk Variable', system-ui, sans-serif;
   }
   .toast-success {
     @apply toast;
@@ -815,7 +817,7 @@
     border-radius: 1.5rem;
     box-shadow: 0 30px 80px rgba(0, 0, 0, 0.8);
     color: white;
-    font-family: 'Space Grotesk', system-ui, sans-serif;
+    font-family: 'Space Grotesk Variable', system-ui, sans-serif;
   }
 
   .spinner {
