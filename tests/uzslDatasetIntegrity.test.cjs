@@ -463,3 +463,62 @@ test('evaluation-only and unrecognized recording purposes cannot pass training i
     assert.match(result.errors.join(' '), /recording purpose/);
   }
 });
+
+test('a growing roster never moves returning signers and remains identical to Python', () => {
+  const group = n => Array.from({length:n}, (_,i) => 'fixture-' + String(i).padStart(2,'0'));
+  const before = integrity.computeParticipantSplit(group(13));
+  const reranked = integrity.computeParticipantSplit(group(14));
+  assert.ok(group(13).some(p => before.assignments[p] !== reranked.assignments[p]));
+  const prior = before.assignments;
+  for (const people of [group(14), group(22).reverse(), group(40).slice(5), ['constructor', ...group(14)]]) {
+    const split = integrity.computeParticipantSplit(people, undefined, prior);
+    assert.equal(split.ok,true);
+    assert.deepEqual(split, integrity.computeParticipantSplit([...people, ...people].reverse(), undefined, prior));
+    for (const p of people) if (Object.hasOwn(prior,p)) assert.equal(split.assignments[p],prior[p]);
+    const child = spawnSync('python3', ['-c', [
+      'import json,sys',
+      'from training.dataset_integrity import compute_participant_split',
+      'ids,old=json.load(sys.stdin)',
+      'print(json.dumps(compute_participant_split(ids,prior_assignments=old)))',
+    ].join('\n')],{ cwd:path.join(root,'uzsl-service'),input:JSON.stringify([people,prior]),encoding:'utf8' });
+    assert.equal(child.status,0,child.stderr);
+    assert.deepEqual(JSON.parse(child.stdout),split);
+  }
+  assert.equal(integrity.computeParticipantSplit(before.participantsBySplit.train,undefined,prior).ok,false);
+  assert.equal(integrity.computeParticipantSplit(group(5),undefined,{'fixture-02':'other'}).ok,false);
+  assert.equal(integrity.computeParticipantSplit(group(5),undefined,{'name@test':'train'}).ok,false);
+});
+
+test('integrity verification cross-checks sample and participant maps even with a fresh digest', () => {
+  const built = integrity.buildDatasetIntegrity(makeSyntheticInput()).manifest;
+  for (const change of [
+    m=>delete m.participantSplitAssignments, m=>m.participantSplitAssignments.extra='train',
+    m=>m.participantSplitAssignments[m.splits.participantsBySplit.train[0]]='test',
+    m=>m.participantCount++, m=>delete m.splitAssignments, m=>m.splitAssignments.unknown='test',
+  ]) {
+    const value=structuredClone(built);
+    change(value);
+    delete value.manifestSha256;
+    value.manifestSha256=integrity.hashCanonicalObject(value);
+    assert.ok(integrity.verifyDatasetIntegrityManifest(value).length);
+  }
+});
+
+test('a versioned split plan binds the seed, actual assignments and unique prior digests', () => {
+  const input = makeSyntheticInput();
+  const initial = integrity.buildDatasetIntegrity(input).manifest.participantSplitAssignments;
+  const swapped = Object.fromEntries(Object.entries(initial).map(([p, group]) =>
+    [p, {train:'test',validation:'train',test:'validation'}[group]]));
+  const manifest = integrity.buildDatasetIntegrity(input, swapped).manifest;
+  assert.deepEqual(manifest.participantSplitAssignments,swapped);
+  assert.ok(manifest.samples.every(row => row.split === swapped[row.participantPseudonym]));
+  const plan = {seed:manifest.splits.seed, previousIntegritySha256:['a'.repeat(64)],
+    assignmentsSha256:integrity.hashCanonicalObject(swapped)};
+  for (const update of [{}, {seed:1}, {assignmentsSha256:'0'.repeat(64)}, {extra:true},
+      {previousIntegritySha256:null}, {previousIntegritySha256:['1']}, {previousIntegritySha256:['a'.repeat(64),'a'.repeat(64)]}]) {
+    manifest.splitPlan={...plan,...update};
+    delete manifest.manifestSha256;
+    manifest.manifestSha256=integrity.hashCanonicalObject(manifest);
+    assert.equal(Boolean(integrity.verifyDatasetIntegrityManifest(manifest).length),Boolean(Object.keys(update).length));
+  }
+});

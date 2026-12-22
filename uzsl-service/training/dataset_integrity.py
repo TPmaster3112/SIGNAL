@@ -234,7 +234,8 @@ def _participant_rank(seed: int, participant_id: str) -> str:
 
 
 def compute_participant_split(
-    participant_ids: list[str], policy: dict[str, Any] | None = None
+    participant_ids: list[str], policy: dict[str, Any] | None = None, *,
+    prior_assignments: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     policy = policy if policy is not None else DEFAULT_SPLIT_POLICY
     errors: list[str] = []
@@ -290,9 +291,31 @@ def compute_participant_split(
         )
         return empty
 
-    train = ranked[:train_count]
-    validation = ranked[train_count : train_count + validation_count]
-    test = ranked[train_count + validation_count :]
+    prior = {} if prior_assignments is None else prior_assignments
+    if not isinstance(prior, dict) or any(not _is_pseudonym(p) or group not in SPLIT_NAMES
+                                          for p, group in prior.items()):
+        errors.append("Invalid prior participant assignments")
+        return empty
+    if not prior.keys() & set(ranked):
+        # Preserve the original algorithm exactly for the first cohort.
+        train = ranked[:train_count]
+        validation = ranked[train_count : train_count + validation_count]
+        test = ranked[train_count + validation_count :]
+    else:
+        # Never move a returning person, even if rounding or withdrawals
+        # make the nominal ratios unattainable. Only rank new arrivals.
+        groups = {name: [p for p in ranked if prior.get(p) == name] for name in SPLIT_NAMES}
+        newcomers = [p for p in ranked if p not in prior]
+        targets = dict(train=train_count, validation=validation_count, test=test_count)
+        vacant = [name for name in SPLIT_NAMES if not groups[name]]
+        if len(newcomers) < len(vacant):
+            errors.append("Split history requires additional participants to fill empty groups")
+            return empty
+        for person in newcomers:
+            group = vacant.pop(0) if vacant else max(SPLIT_NAMES, key=lambda k: targets[k] - len(groups[k]))
+            groups[group].append(person)
+        train, validation, test = (groups[name] for name in SPLIT_NAMES)
+
     if not train or not validation or not test:
         errors.append("Dataset cannot support a valid 3-way participant split with non-empty groups")
         return empty
@@ -474,7 +497,8 @@ def _validate_permission(permission: dict[str, Any], source_id: str) -> list[str
     return errors
 
 
-def build_dataset_integrity(payload: dict[str, Any]) -> dict[str, Any]:
+def build_dataset_integrity(payload: dict[str, Any], *,
+                            prior_assignments: dict[str, str] | None = None) -> dict[str, Any]:
     """Mirror of buildDatasetIntegrity in TypeScript."""
     synthetic = bool(payload.get("synthetic")) if isinstance(payload, dict) else False
     report: dict[str, Any] = {
@@ -967,7 +991,7 @@ def build_dataset_integrity(payload: dict[str, Any]) -> dict[str, Any]:
 
     participant_list = sorted(participants)
     report["participantCount"] = len(participant_list)
-    split_result = compute_participant_split(participant_list, split_policy)
+    split_result = compute_participant_split(participant_list, split_policy, prior_assignments=prior_assignments)
     if not split_result["ok"]:
         report["splitErrors"].extend(split_result["errors"])
     else:
@@ -1189,6 +1213,8 @@ def verify_dataset_integrity_manifest(value: Any) -> list[str]:
         if isinstance(split_assignments, dict) and split_assignments.get(sample_id) != split:
             errors.append(f"{prefix}.split disagrees with splitAssignments")
 
+    if not isinstance(manifest.get("splitAssignments"), dict) or set(manifest["splitAssignments"]) != seen_sample_ids:
+        errors.append("splitAssignments must contain exactly the listed samples")
     if isinstance(authorized_ids, list):
         if len(set(authorized_ids)) != len(authorized_ids):
             errors.append("authorizedSampleIds contains duplicates")
@@ -1202,9 +1228,22 @@ def verify_dataset_integrity_manifest(value: Any) -> list[str]:
     else:
         if splits.get("strategy") != "participant_separated":
             errors.append("splits.strategy must be participant_separated")
+        if "splitPlan" in manifest:
+            plan = manifest["splitPlan"]
+            previous = plan.get("previousIntegritySha256") if isinstance(plan, dict) else None
+            if (not isinstance(plan, dict) or set(plan) != {"seed", "assignmentsSha256", "previousIntegritySha256"}
+                    or not _is_int(plan["seed"]) or not 0 <= plan["seed"] < 2**32
+                    or not _is_int(splits.get("seed")) or plan["seed"] != splits["seed"]
+                    or plan["assignmentsSha256"] != canonical_json_hash(manifest.get("participantSplitAssignments"))
+                    or not isinstance(previous, list)
+                    or any(not isinstance(v, str) or len(v) != 64 or any(c not in "0123456789abcdef" for c in v)
+                           for v in previous)
+                    or len(set(previous)) != len(previous)):
+                errors.append("Invalid splitPlan or mismatch with participant assignments")
         bp = splits.get("ratiosBasisPoints")
         if (
             not isinstance(bp, dict)
+            or any(not _is_int(bp.get(name)) for name in SPLIT_NAMES)
             or bp.get("train", 0) + bp.get("validation", 0) + bp.get("test", 0) != 10000
             or bp.get("train", 0) <= 0
             or bp.get("validation", 0) <= 0
@@ -1220,6 +1259,7 @@ def verify_dataset_integrity_manifest(value: Any) -> list[str]:
         ):
             errors.append("splits.sampleCountsBySplit does not match sample split assignments")
         listed: set[str] = set()
+        assignments = manifest.get("participantSplitAssignments")
         participants_by_split = splits.get("participantsBySplit")
         if not isinstance(participants_by_split, dict):
             participants_by_split = {}
@@ -1232,6 +1272,11 @@ def verify_dataset_integrity_manifest(value: Any) -> list[str]:
             if counts.get(split) != len(people):
                 errors.append(f"splits.counts.{split} does not match participantsBySplit.{split}")
             for person in people:
+                if not _is_pseudonym(person):
+                    errors.append("Invalid pseudonym in participantsBySplit")
+                    continue
+                if not isinstance(assignments, dict) or assignments.get(person) != split:
+                    errors.append("participantSplitAssignments disagrees with participantsBySplit")
                 if person in listed:
                     errors.append(f'Participant "{person}" is listed in more than one split')
                 listed.add(person)
@@ -1240,6 +1285,8 @@ def verify_dataset_integrity_manifest(value: Any) -> list[str]:
                     errors.append(
                         f'Participant "{person}" is listed in {split} but samples are in {expected}'
                     )
+        if len(listed) != participant_count or not isinstance(assignments, dict) or set(assignments) != listed:
+            errors.append("participantSplitAssignments must contain exactly the listed participants")
         for person in split_by_participant:
             if person not in listed:
                 errors.append(f'Participant "{person}" is missing from splits.participantsBySplit')

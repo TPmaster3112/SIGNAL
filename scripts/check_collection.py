@@ -166,6 +166,18 @@ def check(page, directory, url, python, report_dir=None):
     page.get_by_label("Фильтр классов").fill("rahmat")
     row = page.get_by_role("row").filter(has_text="rahmat").inner_text()
     assert "примеров 14" in row and "участников 2" in row
+    # Check the blocked view using aggregate counts only.
+    report.update(participantCount=4, history={"versions": 2, "returningParticipants": 3},
+                  splitErrors=["Split history requires additional participants to fill empty groups"])
+    coverage.write_text(json.dumps(report))
+    upload.set_input_files(coverage)
+    page.get_by_text("Прошлых версий 2 · вернулись 3", exact=True).wait_for()
+    page.get_by_text(re.compile("Прежние группы закреплены")).wait_for()
+    report["history"]["ids"] = []
+    coverage.write_text(json.dumps(report))
+    upload.set_input_files(coverage)
+    page.get_by_text(re.compile("Нужен сводный файл")).wait_for()
+    assert not page.get_by_text(re.compile("Прежние группы закреплены")).count()
     assert not outbound and not failures, (outbound, failures)
     print("Coverage CLI and Model Lab agree. No raw data accepted by summary viewer or sent over network.")
 

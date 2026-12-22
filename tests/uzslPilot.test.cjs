@@ -101,3 +101,16 @@ test('import failures never echo the private contents of a JSON file or throw in
     assert.ok(!JSON.stringify(result).includes('private-test-value'));
   }
 });
+
+test('versioned coverage accepts only aggregate history and explains blocked splits', () => {
+  const history = {versions:2,returningParticipants:3};
+  const blocked = {...coverage,history,classes:{ota:{...missing,samples:4,samplesMissing:11,participants:3,participantsMissing:0}},
+    splitErrors:['Split history requires additional participants to fill empty groups']};
+  assert.deepEqual(validateCoverage({...coverage,history}),[]);
+  assert.deepEqual(validateCoverage(blocked),[]);
+  for (const change of [{history:null}, {history:{...history,versions:0}}, {history:{...history,returningParticipants:4}},
+      {history:{...history,returningParticipants:1}}, {history:{...history,participants:[]}},
+      {splitErrors:['unsanitized data']}, {splitErrors:[]}, {classes:coverage.classes}]) {
+    assert.ok(validateCoverage({...blocked,...change}).length);
+  }
+});

@@ -230,7 +230,8 @@ function participantRank(seed: number, participantId: string): string {
 
 export function computeParticipantSplit(
   participantIds: readonly string[],
-  policy: UzslSplitPolicy = DEFAULT_SPLIT_POLICY
+  policy: UzslSplitPolicy = DEFAULT_SPLIT_POLICY,
+  priorAssignments: Readonly<Record<string, UzslDatasetSplitName>> = {}
 ): UzslParticipantSplitResult {
   const errors: string[] = [];
   const emptyResult: UzslParticipantSplitResult = {
@@ -295,9 +296,37 @@ export function computeParticipantSplit(
     return emptyResult;
   }
 
-  const train = ranked.slice(0, trainCount);
-  const validation = ranked.slice(trainCount, trainCount + validationCount);
-  const test = ranked.slice(trainCount + validationCount);
+  const names = ['train', 'validation', 'test'] as const;
+  if (!priorAssignments || typeof priorAssignments !== 'object' || Array.isArray(priorAssignments) ||
+      Object.entries(priorAssignments).some(([p, name]) => !PSEUDONYM_RE.test(p) || !names.includes(name))) {
+    errors.push('Invalid prior participant assignments');
+    return emptyResult;
+  }
+  const prior = new Map(Object.entries(priorAssignments));
+  let train: string[], validation: string[], test: string[];
+  if (!ranked.some(p => prior.has(p))) {
+    train = ranked.slice(0, trainCount);
+    validation = ranked.slice(trainCount, trainCount + validationCount);
+    test = ranked.slice(trainCount + validationCount);
+  } else {
+    // Mirror the offline intake. Previous groups take priority over rounding.
+    train = ranked.filter(p => prior.get(p) === 'train');
+    validation = ranked.filter(p => prior.get(p) === 'validation');
+    test = ranked.filter(p => prior.get(p) === 'test');
+    const groups = { train, validation, test };
+    const target = { train: trainCount, validation: validationCount, test: testCount };
+    const deficit = (k: UzslDatasetSplitName) => target[k] - groups[k].length;
+    const newcomers = ranked.filter(p => !prior.has(p));
+    const vacant = names.filter(name => !groups[name].length);
+    if (newcomers.length < vacant.length) {
+      errors.push('Split history requires additional participants to fill empty groups');
+      return emptyResult;
+    }
+    for (const person of newcomers) {
+      const group = vacant.shift() ?? names.reduce((a, b) => deficit(b) > deficit(a) ? b : a);
+      groups[group].push(person);
+    }
+  }
   if (test.length === 0 || validation.length === 0 || train.length === 0) {
     errors.push('Dataset cannot support a valid 3-way participant split with non-empty groups');
     return emptyResult;
@@ -536,7 +565,8 @@ function emptyReport(synthetic: boolean): UzslDatasetQualityReport {
 }
 
 export function buildDatasetIntegrity(
-  input: UzslDatasetIntegrityInput
+  input: UzslDatasetIntegrityInput,
+  priorAssignments: Readonly<Record<string, UzslDatasetSplitName>> = {}
 ): UzslDatasetIntegrityBuildResult {
   const report = emptyReport(Boolean(input?.synthetic));
   const errors = report.errors;
@@ -889,7 +919,7 @@ export function buildDatasetIntegrity(
   // Deterministic participant-independent split.
   const participantList = [...participants].sort();
   report.participantCount = participantList.length;
-  const splitResult = computeParticipantSplit(participantList, splitPolicy);
+  const splitResult = computeParticipantSplit(participantList, splitPolicy, priorAssignments);
   if (!splitResult.ok) {
     report.splitErrors.push(...splitResult.errors);
   } else {
@@ -1134,6 +1164,10 @@ export function verifyDatasetIntegrityManifest(value: unknown): string[] {
       errors.push(`${prefix}.split disagrees with splitAssignments`);
     }
   }
+  if (!manifest.splitAssignments || typeof manifest.splitAssignments !== 'object' ||
+      Array.isArray(manifest.splitAssignments) || Object.keys(manifest.splitAssignments).length !== seenSampleIds.size) {
+    errors.push('splitAssignments must contain exactly the listed samples');
+  }
   if (manifest.authorizedSampleIds && Array.isArray(manifest.authorizedSampleIds)) {
     const sortedIds = [...manifest.authorizedSampleIds].sort();
     if (new Set(sortedIds).size !== sortedIds.length) {
@@ -1149,8 +1183,20 @@ export function verifyDatasetIntegrityManifest(value: unknown): string[] {
     if (splits.strategy !== 'participant_separated') {
       errors.push('splits.strategy must be participant_separated');
     }
+    if ('splitPlan' in manifest) {
+      const plan = manifest.splitPlan;
+      const previous = plan?.previousIntegritySha256;
+      if (!plan || typeof plan !== 'object' || Object.keys(plan).length !== 3 ||
+          !Number.isInteger(plan.seed) || plan.seed < 0 || plan.seed >= 2**32 || plan.seed !== splits.seed ||
+          !manifest.participantSplitAssignments ||
+          plan.assignmentsSha256 !== hashCanonicalObject(manifest.participantSplitAssignments) ||
+          !Array.isArray(previous) || previous.some(v => typeof v !== 'string' || !SHA256_RE.test(v)) ||
+          previous.length !== new Set(previous).size) {
+        errors.push('Invalid splitPlan or mismatch with participant assignments');
+      }
+    }
     const bp = splits.ratiosBasisPoints;
-    if (!bp || bp.train + bp.validation + bp.test !== 10000 || bp.train <= 0 || bp.validation <= 0 || bp.test <= 0) {
+    if (!bp || ![bp.train, bp.validation, bp.test].every(Number.isInteger) || bp.train + bp.validation + bp.test !== 10000 || bp.train <= 0 || bp.validation <= 0 || bp.test <= 0) {
       errors.push('splits.ratiosBasisPoints must be positive and sum to 10000');
     }
     if (
@@ -1171,6 +1217,10 @@ export function verifyDatasetIntegrityManifest(value: unknown): string[] {
         errors.push(`splits.counts.${split} does not match participantsBySplit.${split}`);
       }
       for (const person of people) {
+        if (typeof person !== 'string' || !PSEUDONYM_RE.test(person)) errors.push('Invalid pseudonym in participantsBySplit');
+        if (manifest.participantSplitAssignments?.[person] !== split) {
+          errors.push('participantSplitAssignments disagrees with participantsBySplit');
+        }
         if (listedParticipants.has(person)) {
           errors.push(`Participant "${person}" is listed in more than one split`);
         }
@@ -1180,6 +1230,11 @@ export function verifyDatasetIntegrityManifest(value: unknown): string[] {
           errors.push(`Participant "${person}" is listed in ${split} but samples are in ${expected}`);
         }
       }
+    }
+    const assignments = manifest.participantSplitAssignments;
+    if (manifest.participantCount !== listedParticipants.size || !assignments || typeof assignments !== 'object' ||
+        Array.isArray(assignments) || Object.keys(assignments).length !== listedParticipants.size) {
+      errors.push('participantSplitAssignments must contain exactly the listed participants');
     }
     for (const person of splitByParticipant.keys()) {
       if (!listedParticipants.has(person)) {

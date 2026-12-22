@@ -263,6 +263,8 @@ export interface UzslDatasetIntegrityManifest {
     sampleContentSha256: Record<string, string>;
     samplesSha256: string;
   };
+  splitPlan?: { seed: number; previousIntegritySha256: string[]; assignmentsSha256: string };
+  reviewSha256?: string;
   manifestSha256: string;
 }
 

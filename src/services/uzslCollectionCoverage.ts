@@ -8,6 +8,7 @@ export interface Coverage {
   participantCount: number;
   seed: number;
   splitErrors: string[];
+  history?: { versions: number; returningParticipants: number };
   classes: Record<string, {
     samples: number;
     participants: number;
@@ -28,14 +29,27 @@ const exact = (value: unknown, keys: readonly string[]) => value !== null && typ
 export function validateCoverage(value: unknown): string[] {
   const report = value as Coverage;
   const invalid = ['Нужен сводный файл coverage.json из проверки записей SIGNAL.'];
-  if (!exact(report, ['schema','schemaVersion','coverageOnly','participantCount','seed','splitErrors','classes']) ||
+  const fields = ['schema','schemaVersion','coverageOnly','participantCount','seed','splitErrors','classes'];
+  const history = report?.history;
+  if (history !== undefined) {
+    fields.push('history');
+    if (!exact(history, ['versions','returningParticipants']) || !count(history.versions) || history.versions < 1 ||
+        !count(history.returningParticipants) || history.returningParticipants > report.participantCount) return invalid;
+  }
+  if (!exact(report, fields) ||
       report.schema !== 'signal.uzsl.collection-coverage' || report.schemaVersion !== 1 ||
       report.coverageOnly !== true || !count(report.participantCount) || !count(report.seed) ||
       report.seed >= 2**32 || !Array.isArray(report.splitErrors) ||
-      report.splitErrors.some(error => typeof error !== 'string') ||
-      (report.participantCount < 3) !== (report.splitErrors.length > 0) ||
+      report.splitErrors.length > 1 || report.splitErrors.some(error => typeof error !== 'string') ||
       !report.classes || typeof report.classes !== 'object' || Array.isArray(report.classes) ||
       !Object.keys(report.classes).length) return invalid;
+  if (report.participantCount < 3) {
+    const small = `Need at least 3 distinct participants for a participant-separated train/validation/test split (found ${report.participantCount})`;
+    if (![small, 'too few participants'].includes(report.splitErrors[0])) return invalid;
+  } else if (report.splitErrors.length && (!history || report.participantCount - history.returningParticipants > 1 ||
+      report.splitErrors[0] !== 'Split history requires additional participants to fill empty groups')) {
+    return invalid;
+  }
   for (const [label, row] of Object.entries(report.classes)) {
     if (!/^[a-z0-9_']{1,128}$/.test(label) ||
         !exact(row, ['samples','participants','samplesMissing','participantsMissing','bySplit','missingSplits','evaluationOnly']) ||

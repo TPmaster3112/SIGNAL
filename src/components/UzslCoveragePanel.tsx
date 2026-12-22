@@ -47,12 +47,15 @@ export function UzslCoveragePanel() {
       {report && <>
         <div className="flex flex-wrap gap-3 text-sm">
           <strong>Участников {report.participantCount}</strong>
+          {report.history && <span>Прошлых версий {report.history.versions} · вернулись {report.history.returningParticipants}</span>}
           <span>Примеров {totals.reduce((n,row) => n + row.samples,0)}</span>
           <span>Классов с пробелами {coverageRows(report,true,'').length} из {totals.length}</span>
           <button type="button" className="underline" onClick={() => setReport(undefined)}>Закрыть отчёт</button>
         </div>
         {report.splitErrors.length > 0 && <p className="text-amber-200 text-sm">
-          Для разделения на группы нужны как минимум три разных участника.
+          {report.participantCount < 3
+            ? 'Для разделения на группы нужны как минимум три разных участника.'
+            : 'Прежние группы закреплены за участниками. Чтобы заполнить пустые группы, нужны новые участники.'}
         </p>}
         <div className="flex flex-wrap gap-4 items-center text-sm">
           <input className="input" aria-label="Фильтр классов" placeholder="ID класса" value={query}

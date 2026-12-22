@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,14 +14,14 @@ from backend.config import DEFAULT_SIGNS
 from .data import load_json, partition, validate_classes, validate_inputs
 from .dataset_integrity import (
     DEFAULT_SPLIT_POLICY, SPLIT_NAMES, build_dataset_integrity,
-    build_identity_class_manifest, compute_participant_split, verify_dataset_integrity_manifest,
+    build_identity_class_manifest, verify_dataset_integrity_manifest,
 )
 from .pipeline_v5 import canonical_json_hash
+from .split_history import SplitHistory, add_history_argument, read_history, valid_review_code as _code
 
 MIN_SAMPLES = 15
 MAX_TAB_FRAMES = 600
 MAX_EXPORT_BYTES = 24 * 1024 * 1024
-CODE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,95}")
 
 
 def _require(valid, reason):
@@ -33,10 +32,6 @@ def _require(valid, reason):
 def _check(errors):
     if errors:
         raise ValueError("; ".join(errors[:8]))
-
-
-def _code(value):
-    return isinstance(value, str) and CODE.fullmatch(value) and not value.startswith("REPLACE_")
 
 
 def save_private(path: Path, value):
@@ -104,10 +99,17 @@ def _unique_samples(rows):
             seen_signs.add(digest)
 
 
-def coverage(dataset, classes, seed):
-    _require(type(seed) is int and 0 <= seed < 2**32, "Invalid split seed")
+def _history(seed, history):
+    if history is None:
+        return SplitHistory(seed)
+    _require(type(seed) is int and history.seed == seed, "Seed differs from split history")
+    return history
+
+
+def coverage(dataset, classes, seed, *, history=None):
+    history = _history(seed, history)
     people = sorted({u["participantId"] for u in dataset["utterances"]})
-    split = compute_participant_split(people, {**DEFAULT_SPLIT_POLICY, "seed": seed})
+    split = history.split(people)
     counts = {row["id"]: Counter() for row in classes["classes"]}
     for u in dataset["utterances"]:
         for segment in u["segments"]:
@@ -127,17 +129,23 @@ def coverage(dataset, classes, seed):
             "bySplit": by_split,
             "missingSplits": [name for name in SPLIT_NAMES if not by_split[name]],
         }
-    return {"schema": "signal.uzsl.collection-coverage", "schemaVersion": 1,
-            "participantCount": len(people), "classes": rows, "seed": seed,
-            "coverageOnly": True, "splitErrors": split["errors"]}
+    report = {"schema": "signal.uzsl.collection-coverage", "schemaVersion": 1,
+              "participantCount": len(people), "classes": rows, "seed": seed,
+              "coverageOnly": True, "splitErrors": split["errors"]}
+    if history.versions:
+        report["history"] = {"versions": len(history.versions),
+                             "returningParticipants": len(history.assignments.keys() & set(people))}
+    return report
 
 
-def review_template(dataset, classes):
+def review_template(dataset, classes, seed=1729, *, history=None):
     # Never grant permissions, invent a reviewer or pre-fill a consent decision.
     people = sorted({item["participantId"] for item in dataset["utterances"]})
+    history = _history(seed, history)
     return {
         "schema": "signal.uzsl.collection-review", "schemaVersion": 1,
         "status": "pending", "reviewedBy": "", "datasetId": "", "datasetVersion": "",
+        "splitPlan": history.plan(history.split(people)),
         "classesSha256": canonical_json_hash(classes),
         "recordingsSha256": canonical_json_hash([canonical_json_hash(u) for u in dataset["utterances"]]),
         "sources": [{"sourceId": "signal-recorder", "sourceType": "signal_recorder",
@@ -158,6 +166,9 @@ def check_review(review, template):
              "Review must explicitly approve non-synthetic data for training")
     for key in ("datasetId", "datasetVersion", "reviewedBy"):
         _require(_code(review.get(key)), f"Missing or invalid {key}")
+    _require(template["splitPlan"]["assignmentsSha256"] is not None
+             and canonical_json_hash(review.get("splitPlan")) == canonical_json_hash(template["splitPlan"]),
+             "Invalid or changed split plan. Check coverage, seed and previous integrity files, then review again")
     for key in ("classesSha256", "recordingsSha256"):
         _require(review.get(key) == template[key], f"Reviewed content changed: {key}")
     for field, id_field in (("sources", "sourceId"), ("permissions", "permissionId"), ("consents", "consentRecordId")):
@@ -219,14 +230,16 @@ class AuthorizedInputs:
         return self.integrity["splits"]["participantsBySplit"]
 
 
-def authorize(dataset, classes, review, seed):
+def authorize(dataset, classes, review, seed, *, history=None):
     """Rebuild every time using the current trusted, offline records and actual input data."""
-    _require(type(seed) is int and 0 <= seed < 2**32, "Invalid split seed")
+    history = _history(seed, history)
     identity = identity_for(classes)
     _check(validate_inputs(dataset, classes, require_coverage=False))
     _unique_samples(dataset["utterances"])
-    check_review(review, review_template(dataset, classes))
-    report = coverage(dataset, classes, seed)
+    template = review_template(dataset, classes, seed, history=history)
+    check_review(review, template)
+    history.require_next(review["datasetId"], review["datasetVersion"])
+    report = coverage(dataset, classes, seed, history=history)
     _check(report["splitErrors"])
     incomplete = [label for label, row in report["classes"].items()
                   if row["samplesMissing"] or row["participantsMissing"] or row["missingSplits"]]
@@ -246,7 +259,7 @@ def authorize(dataset, classes, review, seed):
         "datasetId": review["datasetId"], "datasetVersion": review["datasetVersion"],
         "classManifest": identity, "dataset": {**dataset, "utterances": bound},
         "authorization": review, "splitPolicy": {**DEFAULT_SPLIT_POLICY, "seed": seed},
-    })
+    }, prior_assignments=history.assignments)
     _check(result["errors"])
     manifest = result["manifest"]
     _require(manifest["trainingEligible"] is True and manifest["synthetic"] is False,
@@ -254,13 +267,16 @@ def authorize(dataset, classes, review, seed):
     # The canonical cross-language payload quantizes landmarks. Also bind exact input
     # values and every review field through the independent full-precision review digest.
     del manifest["manifestSha256"]
+    manifest["splitPlan"] = template["splitPlan"]
     manifest["reviewSha256"] = canonical_json_hash(review)
     manifest["manifestSha256"] = canonical_json_hash(manifest)
     _check(verify_dataset_integrity_manifest(manifest))
+    history.extend(manifest)  # Reproduce the reviewed assignment before any use.
     return AuthorizedInputs(classes, manifest, partition(bound, manifest["splits"]["participantsBySplit"]))
 
 
 def add_evidence_arguments(parser):
+    add_history_argument(parser)
     parser.add_argument("--authorization", type=Path, required=True)
     parser.add_argument("--integrity-manifest", type=Path, required=True)
 
@@ -275,7 +291,8 @@ def checked_inputs(args):
         classes = load_json(args.class_manifest)
         dataset = read_exports(args.dataset, classes)
         review = load_json(args.authorization)
-        prepared = authorize(dataset, classes, review, args.seed)
+        history = read_history(getattr(args, "previous_integrity", ()), args.seed)
+        prepared = authorize(dataset, classes, review, args.seed, history=history)
         match_manifest(prepared, load_json(args.integrity_manifest))
         return prepared
     except (OSError, ValueError) as exc:
