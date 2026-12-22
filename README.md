@@ -1,48 +1,39 @@
 # SIGNAL
 
-SIGNAL is a local-first communication prototype for language-tagged personal gesture vocabularies, text, and browser speech tools. It does not claim to translate full sign languages.
+Приложение для общения и изучения узбекского жестового языка (UzSL). Рабочий сценарий — распознавание отдельных жестов. Подтверждённые слова можно объединять в строку, редактировать, копировать и озвучивать. Автоматический перевод слитной жестовой речи пока не поддерживается.
 
-It includes an opt-in spaced review queue for the user's own trained gestures. This is personal vocabulary practice, not a language course. See [product research and decisions](./PRODUCT_RESEARCH.md) for competitor patterns, documented pivots/discontinuations, and production requirements.
+## Попробовать
 
-## Run locally
+- [Основной режим](https://tpmaster3112.github.io/SIGNAL/#/talk) использует 50 выходов модели UzSL. Выберите **Qurilmada tanish** для вычислений на устройстве. При первом запуске браузеру нужны сеть для получения модели и MediaPipe, разрешение камеры и поддержка WebAssembly. Веса также можно выбрать файлом. Покажите в кадре обе руки. После отдельного жеста уберите руки до готовности следующего. В режиме **Ketma-ket** пользователь сам отмечает границу каждого слова.
+- [Эксперимент](https://tpmaster3112.github.io/SIGNAL/#/uzsl-research) использует отдельную модель с 1 456 выходами. Она предлагает до трёх вариантов для одного жеста. Можно отклонить все. У этих вариантов нет независимой оценки точности. [Источник, проверка и ограничения](docs/RESEARCH_MODEL.md).
+- Личные жесты обучаются на примерах владельца устройства. Для них доступны теги языка, интервальное повторение и локальная резервная копия. Каталог десяти языков ведёт к внешним ресурсам. Электронный словарь, личные шаблоны и классы двух моделей считаются раздельно.
 
-Requires Node.js 18 or newer.
+В локальных режимах распознавания UzSL координаты и видеопоток остаются на устройстве. За ресурсами браузер обращается к GitHub и jsDelivr. В **серверном режиме** после явного выбора на указанный сервер отправляются координаты лица, тела и рук. Разрешение действует в текущем сеансе. При прекращении сеанса, смене языка или скрытии вкладки передача прекращается. Речь через браузер может обрабатываться провайдером браузера.
 
-### Windows
+## Запуск разработки
 
-Double-click `START_SIGNAL.bat`. It checks Node.js, installs project dependencies if needed, and opens SIGNAL in your browser. Keep the terminal window open while using the app. Do not open `index.html` directly; this React project needs the Vite development server.
-
-### macOS / Linux
+Нужны Node.js 20 или новее, npm и Python 3.11 для межъязыковых тестов. В Windows можно использовать `START_SIGNAL.bat`. Для камеры нужен HTTPS или localhost. Открывать нужно адрес Vite с префиксом `/SIGNAL/`.
 
 ```sh
-npm install
+npm ci
 npm run dev
 ```
 
-To create a production build:
-
 ```sh
-npm run build
 npm test
+VITE_UZSL_API_URL=https://signal-ls4s.onrender.com npm run build
 npm run preview
 ```
 
-Camera access requires HTTPS in production or `localhost` during development. The sign-language directory offers resources for ten languages and links to third-party dictionaries. You can tag your own recorded signs with a language and filter Talk recognition by it. The external sites, dictionaries, and their media are not copied into SIGNAL; this feature is not an automatic sign-language translator.
+При отсутствии переменной адресом сервера будет `http://127.0.0.1:8000`. Для браузерного распознавания запуск сервера не требуется. [Инструкции для FastAPI, Docker, проверки весов и Render](uzsl-service/README.md). GitHub Pages обслуживает статическую сборку из `dist`. Адрес API задаётся при сборке. Установка переменной не обновляет Render. Для развёртывания в корне другого домена потребуется изменить базовый путь Vite и разрешённый источник сервера.
 
-## UzSL recognition and data
+## Расширение UzSL
 
-The UzSL option uses the existing 50-class, 32-frame model. Its **Alohida ishoralar** mode is an isolated-sign fallback and rearms after both hands disappear. **Ketma-ket · chegarani men belgilayman** keeps hands-free transitions possible by asking the signer/operator to confirm each stable model candidate; it is manual boundary annotation, not automatic continuous-language segmentation.
+Начните с `#/collection-tasks` для экспертной проверки понятий. На `#/uzsl-data` запись начинается после согласия и отдельного действия. Локальные черновики хранятся в памяти вкладки до экспорта или удаления. Экспорт содержит чувствительные координаты и коды участников. Храните его в закрытом месте вне Git. Сводку покрытия без записей можно проверить на `#/model-lab`.
 
-The **UzSL ma’lumot yig‘ish** page records landmarks only after explicit consent and a deliberate start action. It keeps recordings in tab memory until JSON export, allows deletion, and does not record or upload camera video. See [training pipeline](./uzsl-service/training/README.md), [architecture](./uzsl-service/ARCHITECTURE.md), and the [data source review](./uzsl-service/DATA_SOURCES.md).
+В репозитории нет набора, допущенного к обучению SIGNAL. Новые классы требуют прав, согласий, проверки специалистом UzSL, примеров от разных людей и независимой оценки. Получение предсказания или пополнение словаря этих условий не выполняет.
 
-For a physical-camera manual check and landmark collection steps, follow the [UzSL camera smoke test](./uzsl-service/CAMERA_SMOKE_TEST.md). Public release gates are listed in the [UzSL release checklist](./uzsl-service/RELEASE_CHECKLIST.md).
-
-SIGNAL includes no training recordings or approved validation set. Do not claim an accuracy gain or replace the production checkpoint until a qualified UzSL reviewer has approved class labels and a participant-held-out dataset has been evaluated.
-
-## Vercel’da ulashish
-
-`vercel.json` React Router sahifalariga bevosita kirilganda 404 chiqmasligi uchun SPA rewrite qo‘shadi. Vercel’da **New Project → Import** orqali ushbu papka GitHub repozitoriyasini tanlang; Framework `Vite`, Build Command `npm run build`, Output Directory `dist` bo‘lsin. Deploy tugagach Vercel public `*.vercel.app` havola beradi. Yoki Vercel CLI o‘rnatilgan va hisobga kirilgan terminalda `vercel --prod` buyrug‘ini bajaring.
-
-Imo kuzatuvi kamera ruxsati va HTTPS talab qiladi. Speech-to-text ayrim brauzerlarda provayder xizmatiga audio yuborishi mumkin; sayt ichidagi maxfiylik eslatmasini foydalanuvchilar ko‘rsin.
-
-See [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) for current features, limitations, and verification status.
+- [Состояние реализации и проверки](IMPLEMENTATION_STATUS.md) · [Дорожная карта](docs/ROADMAP.md)
+- [Сбор, обучение, сравнение и выпуск](uzsl-service/training/README.md) · [Источники и права](uzsl-service/DATA_SOURCES.md)
+- [Архитектура](uzsl-service/ARCHITECTURE.md) · [Проверка камеры](uzsl-service/CAMERA_SMOKE_TEST.md) · [Условия выпуска](uzsl-service/RELEASE_CHECKLIST.md)
+- [Исследование продуктовых решений](PRODUCT_RESEARCH.md)

@@ -1,74 +1,86 @@
-# Reproducible UzSL training and evaluation
+# Записи UzSL, обучение и допуск модели
 
-Training is an explicit offline action. No training was run as part of product implementation. The repository has no 50-class source recordings or participant-held-out validation set, so no new accuracy claim is available.
+Рабочий каталог для команд ниже — `uzsl-service`. Нужен Python 3.11 и окружение из [инструкции сервера](../README.md). Веса, исходные экспорты и доказательства прав остаются в закрытом хранилище. Не отправляйте их в Git, чат, публичные логи или GitHub Pages. Обучение на Render не запускается.
 
-## Environment
+## 1. Проверить словарь до съёмки
 
-Use Python 3.11 and the service CPU dependencies in `../requirements.txt`. From `uzsl-service/`:
+Для основных жестов используйте `training/baseline_manifest.v1.json`. Порядок первых 50 ID неизменен. В разделе `#/collection-tasks` специалист по UzSL может скачать черновик или вручную отметить проверенные жесты, провести разбор отличий и дать описание каждого принятого жеста. Записи из словаря, гипотезы эксперимента и неподписанный черновик не подтверждают лингвистическую проверку.
+
+Файл утверждённых классов положите в `data/classes.json` и откройте в `#/uzsl-data` до записи. Поля нового класса включают `id`, `gloss`, `reviewedBy`, `description` и `reviewStatus="approved"`. Контрольные жесты с `evaluationOnly=true` идут в конце списка. Они не увеличивают число выходов модели. При захвате расширенного жеста записывается `definitionSha256` от канонического JSON его класса. Правка определения требует повторной проверки и новой записи. Добавление других классов не меняет определение старого.
+
+## 2. Собрать данные и посмотреть пробелы
+
+Получите информированное согласие до съёмки. Используйте один постоянный случайный псевдоним человека во всех сессиях. Не допускайте назначения разных кодов одному человеку. Ключ соответствия, условия хранения и доказательства согласия держите отдельно. Нужны разные люди, устройства, освещение и фон. Состав групп и условия съёмки должен проверить ответственный за сбор.
+
+Ручная разметка включает жест, переходы и фон. Нужны минимум 8 кадров с видимыми руками и видимость минимум в 75% кадров жеста. Пределы составляют 10 кадров в секунду, 300 кадров на фразу, 600 в одной вкладке и 24 МиБ на файл. Сервис не получает записи. Проверьте черновики, выгрузите JSON и удалите их перед сменой участника. Сохраните каждый экспорт в отдельный файл. В каталоге `data/exports/` должны быть только экспорты. Не дублируйте фразы или переименованные копии одних и тех же координат.
 
 ```sh
-python -m venv .venv-train
-. .venv-train/bin/activate
-python -m pip install -r requirements.txt
+python -m training.validate_dataset data/exports data/classes.json \
+  --coverage data/coverage.json --review-template data/review.json
 ```
 
-Windows PowerShell activation: `.venv-train\Scripts\Activate.ps1`.
+Неполный набор можно проверить с одним `--coverage`. В `#/model-lab` откройте `coverage.json` для просмотра чисел по классам без идентификаторов и координат. При менее чем трёх участниках группы ещё не назначены. Цель для каждого класса — минимум 15 примеров, минимум 3 участника и наличие примеров во всех трёх группах. При разбиении 70/15/15 часть людей выделяется для проверки во время обучения, другая часть остаётся для итогового теста. Распределение воспроизводимо для фиксированного состава людей и `--seed 1729`. Никто не переходит из одной группы в другую в пределах версии. Изменение состава может изменить разбиение. Не подбирайте seed по результатам теста.
 
-## Prepare data
+## 3. Подтвердить права вне браузера
 
-1. Collect sequences at `/uzsl-data` after informed consent. The recorder offers the 50 stable production IDs and accepts additional labels only from an uploaded, reviewed class manifest. Each utterance contains raw 1,662-value landmarks, increasing relative timestamps, a pseudonymous participant/session ID, and manually annotated `sign`, `transition`, or `non-sign` segments. Quality validation rejects sign segments shorter than 8 frames or with hands detected in fewer than 75% of frames. Only reviewed `sign` segments become isolated classifier examples; transitions and non-sign movement remain segmentation annotations.
-2. Review language identity, each class gloss, and gesture description with a qualified UzSL signer/linguist. Create a class manifest with a stable ID, gloss, and reviewer identity per label. New classes also need `reviewStatus: "approved"` and a reviewed `description`; do not add a class based only on a spoken-language dictionary. Expanded manifests keep the existing 50 IDs first and in their production order, then append approved classes. The collector can export the uploaded manifest alongside the landmark JSON.
-3. Combine approved exports as JSON without copying video. Every manifest class must have real labeled sign segments and a training example after participant splitting; the trainer stops if any class is missing.
-4. Validate before training:
+Шаблон `data/review.json` изначально закрыт для обучения. Уполномоченный специалист сверяет оригиналы документов, отзывы согласий, происхождение записей и контрольные суммы, проверяет соответствие разметки настоящим жестам. В JSON оставляют только коды и ссылки на закрытый реестр. Программа проверяет структуру, соответствие и целостность. Она не удостоверяет личность проверяющего или юридическую силу разрешения.
+
+- Для набора нужны `datasetId`, `datasetVersion`, `reviewedBy` и явное решение `status="approved_for_training"`. Не редактируйте полученные контрольные суммы.
+- Для источника SIGNAL нужны `verified=true` и код подтверждения `verificationRef`. Импорт внешних датасетов по этой схеме не поддерживается.
+- Для разрешения нужны уникальный `permissionId`, совпадающий `sourceId`, `status="active"`, `verified=true`, `mlTrainingPermitted=true`. Основание — `explicit_permission` или `verified_license` с `licenseId` и `licenseVerified=true`.
+- Для каждого человека нужны отдельный `consentRecordId`, исходный псевдоним и проверенное согласие на обучение по координатам с `status="granted"`, `verified=true` и `scope="landmark_training"`. Запись `revokedAt` блокирует использование. При отзыве прекратите работу с затронутыми версиями, сверьте обязанности по удалению, пересоберите набор и повторно оцените допустимость связанных моделей.
+
+Файлы создаются без перезаписи. При изменении данных создайте новую версию обзора и доказательств. Не выдавайте искусственные или неподтверждённые данные за разрешённый набор.
 
 ```sh
-python -m training.validate_dataset /path/to/landmarks.json /path/to/classes.json
+python -m training.validate_dataset data/exports data/classes.json \
+  --authorization data/review.json --write-integrity data/integrity.json
+python -m training.validate_dataset data/exports data/classes.json \
+  --authorization data/review.json --integrity-manifest data/integrity.json
 ```
 
-Validation checks consent marker, UzSL schema, 1,662 finite values per frame, strictly increasing time, reviewed label membership, segment ranges, and at least three distinct participants.
+## 4. Обучить эксперимент и сравнить с основным вариантом
 
-Use [`vocabulary_expansion_plan.json`](vocabulary_expansion_plan.json) as a planning list, not as a training manifest. It preserves the current 50 checkpoint IDs in output order and proposes 28 concepts for expert review. All candidate rows have zero samples and are explicitly ineligible. The trainer must receive a separate class manifest containing only reviewed classes with real labeled segments. Collect the legacy classes as well as new classes for a from-scratch expanded model; the source 50-class recordings and checkpoint weights are not available locally, so no incremental fine-tuning from the current model is prepared.
-
-### Compact collection plan
-
-1. Ask Deaf UzSL signers/linguists to select, reject, or rename the 28 proposed concepts and document regional variants before recording.
-2. Obtain consent and explicit research/training/reuse rights. Use pseudonymous participant IDs and the existing `/uzsl-data` recorder; capture only landmarks and manually label each `sign`, `transition`, and `non-sign` segment.
-3. The pipeline's hard minimum is three participants. For useful per-class validation, target at least 10 signers and collect each approved class from every signer, with several repetitions per signer in separate sessions. This also gives train/validation/test signers for each class; the current model's 50 classes must also be recollected unless the upstream recordings become available under suitable terms.
-4. Export and review the landmark JSON, create a reviewed training manifest, validate class coverage and participant splits, then train into a new timestamped experiment directory. Keep the current 50-class serving model untouched as fallback.
-
-## Train an experiment
+Запускайте команды только на подтверждённом наборе. Каждая команда заново проверяет файлы, содержание, согласия, классы и разбиение. Между запусками не редактируйте входные данные. Замените значение `RUN` путём, который выведет тренер.
 
 ```sh
-python -m training.train /path/to/landmarks.json /path/to/classes.json ./model-experiments \
+python -m training.train data/exports data/classes.json model-experiments \
+  --authorization data/review.json --integrity-manifest data/integrity.json \
   --seed 1729 --epochs 80 --batch-size 8 --learning-rate 0.0005
+RUN=model-experiments/uzsl-YYYYMMDDTHHMMSSZ
+python -m training.compare_models data/exports data/classes.json \
+  model/best_model.pth "$RUN/best_model.pth" data/comparison.json \
+  --authorization data/review.json --integrity-manifest data/integrity.json
 ```
 
-The trainer groups splits by participant (70/15/15), resamples each manually segmented sign to 32 equal-time positions, calls existing backend preprocessing, seeds Python/NumPy/PyTorch, and stops after validation accuracy has not improved for the configured patience. It saves a timestamped bundle with strict-load compatibility check, class manifest, participant split, seed/config, SHA-256, training history, test accuracy, macro-F1, per-class precision/recall/F1, and confusion matrix. Bundles with more than 50 classes are tagged `modelVersion: "expanded"`; smaller experiments cannot be selected by the serving backend. It uses CPU and must be started deliberately. Do not run it on Render.
+Обучение учитывает только размеченные жесты. По временным меткам они приводятся к 32 отсчётам, далее используется исходная предобработка 708 каналов. Валидация выбирает эпоху. Веса повторно загружаются в строгом режиме. `artifacts.json` связывает веса, конфигурацию, словарь, манифест, историю, матрицу ошибок и метрики. Обучение не обновляет базовый файл.
 
-The bundle is experimental. To test one without changing the production fallback, set `SIGNAL_MODEL_DIR` to its bundle directory for a local backend process. Startup validates the manifest, appended class review fields, exact production 50-class prefix, feature dimensions, checkpoint SHA-256, and strict model state loading; incompatible bundles fail startup. Unset `SIGNAL_MODEL_DIR` to return to the verified baseline. The trainer does not modify runtime configuration or the baseline checkpoint. Do not select an expanded candidate in production before data-rights, quality, and participant-held-out model comparison reviews.
+Сравнение использует одни и те же тестовые записи для исходных классов. Отдельно показаны новые классы и общий результат, включая precision, recall, F1, число примеров и матрицу ошибок. Не переносите precision отдельной подгруппы на весь словарь. Для неизвестных жестов используются только контрольные классы тестовых участников. Пороги 0,75 и отрыв 0,15 — диагностическая эвристика V6. Она не калибрована и не подключена к рабочему распознаванию. Без контрольных примеров оценка отклонения неизвестных равна `null`. Повторные пробы на тех же тестовых людях могут сместить оценку. Для окончательной проверки нужен независимый набор.
 
-## Compare legacy and expanded checkpoints
-
-Once both authorized checkpoints and a reviewed expanded dataset exist, evaluate both against the same signer-held-out partition:
+Необязательная диагностика длин окна остаётся отдельным экспериментом. Рабочая длина всегда равна 32.
 
 ```sh
-python -m training.compare_models /path/to/landmarks.json /path/to/expanded-classes.json \
-  /path/to/legacy-best_model.pth /path/to/expanded-run/best_model.pth ./comparison.json --seed 1729
+python -m training.evaluate_lengths data/exports data/classes.json \
+  "$RUN/best_model.pth" data/lengths.json \
+  --authorization data/review.json --integrity-manifest data/integrity.json
 ```
 
-The comparison reports accuracy, macro-F1, per-class precision/recall/F1, and confusion matrices for both models on the shared legacy classes, plus the expanded model on all classes. Splits are grouped by participant and seeded. It reuses the existing preprocessing unchanged and strictly checks both model output dimensions. A candidate checkpoint remains experimental; the current 50-class serving configuration and authorized checkpoint remain the fallback until the same evidence, rights, and runtime compatibility review are approved.
-
-## Compare sequence sampling on held-out participants
-
-With a compatible checkpoint and sufficiently sized, independently reviewed data:
+## 5. Просмотреть доказательства и подготовить отдельный пакет
 
 ```sh
-python -m training.evaluate_lengths /path/to/landmarks.json /path/to/classes.json \
-  /path/to/checkpoint.pth ./length-comparison.json --seed 1729
+python -m training.prepare_release data/exports data/classes.json \
+  model/best_model.pth "$RUN/best_model.pth" data/comparison.json \
+  --authorization data/review.json --integrity-manifest data/integrity.json \
+  --review-template data/release-review.json
 ```
 
-This reports participant-held-out test accuracy and per-class metrics for 32-frame, 16-frame, and duration-adaptive (16–48 frame) resampling. It is an experiment, not evidence until run on real validation/test recordings. Runtime preprocessing, input length, and checkpoint remain unchanged.
+Нужны контрольные жесты и подтверждение всех классов на отложенной группе. Сверьте [критерии выпуска](../RELEASE_CHECKLIST.md). Проверьте характер ошибок, качество исходных и новых классов, неизвестные жесты, права на использование модели и тесты на целевых устройствах. Ответственный за выпуск фиксирует решение отдельно с кодами `approvedBy`, `reviewRef`, временем `approvedAt` с часовым поясом, отдельными решениями по каждому пункту `checks` и `status="approved"`. Сохраните подтверждённое решение как `data/approval.json`. При любом нерешённом вопросе пакет не выпускается.
 
-## Versioning
+```sh
+python -m training.prepare_release data/exports data/classes.json \
+  model/best_model.pth "$RUN/best_model.pth" data/comparison.json \
+  --authorization data/review.json --integrity-manifest data/integrity.json \
+  --approval data/approval.json --output model-experiments/private-release
+```
 
-Keep each run in its own `uzsl-<UTC timestamp>` directory. Never overwrite a released checkpoint. Archive the dataset manifest/version, reviewer identities, consent procedure version, source checksums, class order, code revision, environment, metrics, and checkpoint hash with a release. Public redistribution is separate from private research use and needs rights for model and participant data.
+Скрипт повторяет сравнение и проверку артефактов. В закрытом каталоге создаются только `best_model.pth`, `classes.json` и `config.json`. Доверенное значение `SIGNAL_APPROVED_RELEASE_SHA256` передаётся оператором отдельно от пакета. Установите его вместе с `SIGNAL_MODEL_DIR` в тестовом окружении сервера. При несовпадении сервер не запускается с этим пакетом. Для возврата к исходным 50 классам снимите обе переменные и перезапустите с проверенными базовыми весами. Публикация в Pages и обновление Render выполняются независимо.

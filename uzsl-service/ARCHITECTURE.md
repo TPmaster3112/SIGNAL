@@ -1,29 +1,21 @@
-# UzSL recognition architecture
+# Распознавание UzSL
 
-## Runtime path
+## Основная модель
 
-1. Browser camera frames are consumed by MediaPipe Holistic. Camera pixels remain in the browser.
-2. `handTrackingService` creates the approved raw vector: face 468×3, pose 33×4, right hand 21×3, left hand 21×3 = 1,662 values. Missing points are represented as zero as in the existing model input convention.
-3. The frontend sends landmarks over `/ws/infer` at no more than 30 frames/s. The browser drops frames if its WebSocket send buffer exceeds 64 KiB.
-4. Each connection owns one 32-frame deque and one inference worker. New frames update the deque while inference runs; an event coalesces queued inference requests. Sequence generation, hand visibility, and frame age prevent stale results from being emitted.
-5. Backend preprocessing selects the established landmarks, centers and normalizes, then derives the existing temporal channels to produce `(32, 708)`. The 50-class, 192-dimension checkpoint interface is unchanged.
-6. The frontend smooths model labels using 2 of the latest 3 predictions. History and model buffering are separate.
+1. MediaPipe Holistic обрабатывает изображение локально. Вектор содержит 1 662 числа в фиксированном порядке. Лицо занимает 468 × 3, поза 33 × 4, правая кисть 21 × 3 и левая 21 × 3. Отсутствующим точкам соответствуют нули.
+2. В `#/talk` пользователь выбирает обработку в браузере или на конкретном сервере. Максимальная частота приёма — 30 кадров/с. Окно заполняют только кадры с **обеими** руками. Если хотя бы одной руки нет шесть принятых кадров подряд, текущее окно сбрасывается. Допуск равен пяти. Не следует путать это с контролем качества отдельных записей для обучения.
+3. Базовая предобработка преобразует 32 × 1 662 в 32 × 708. Из 118 точек берутся нормализованные координаты x и y, первые и вторые разности. Размер модели равен 192. У исходной модели 50 выходов в прежнем порядке. При полном окне новая классификация запускается не чаще двух раз в секунду. При смене последовательности или полном обновлении окна устаревший результат отбрасывается.
+4. Вариант на устройстве проверяет размеры и хеши графа и весов. WebAssembly читает только числовые диапазоны весов по ссылкам ONNX. Скрипты сборки и сравнений находятся в `tools`. В этом режиме вызовов API распознавания нет. Ошибка загрузки не включает внешний сервер.
+5. В серверном режиме `/ws/infer` принимает только числовой массив `landmarks` и логический `hasBothHands` от клиента. В браузере пропускаются кадры при превышении 64 КиБ неотправленных данных. На сервере ограничены размер сообщения, число подключений и параллельных вычислений. На каждое соединение приходятся одно окно и одна задача. Пока сеть рассчитывает ответ, новые запросы объединяются. Снимок окна берётся после получения доступа к вычислению. Исходные данные и метки не записываются в журналы приложения.
+6. Для устойчивой гипотезы достаточно двух совпадений среди трёх последних предсказаний. В режиме **Alohida ishoralar** добавляется одно слово до следующего сброса. В режиме **Ketma-ket** каждое слово подтверждает человек. Между словами можно не опускать руки. Для следующего подтверждения нужна новая гипотеза. Неизвестный жест может получить метку известного. Автоматическая сегментация, грамматический перевод и калиброванное отклонение неизвестных не включены.
 
-## Word boundary modes
+## Восстановление и границы сеанса
 
-- **Isolated** preserves the existing automatic one-entry-per-visible-hand-sequence behavior. Both hands absent for more than five received frames resets the backend sequence and rearms the UI.
-- **Continuous, manual boundary** shows the smoothed candidate and adds it only when the user presses the boundary button. Hands can stay visible between words. A fresh candidate is required after each confirmation. This mode leaves lexical/temporal boundary decisions to the signer/operator; it is not automatic segmentation or grammatical translation.
+- Фраза хранится в оперативной памяти интерфейса. Есть удаление последнего или выбранного слова, очистка и копирование. При очистке во время жеста требуется отпускание рук.
+- При потере транспорта внутри активного сеанса переподключение создаёт новое окно. Поздние события старого сокета и ответы проверки доступности игнорируются. Подтверждённая фраза сохраняется.
+- Остановка, уход со страницы, скрытие вкладки и смена языка завершают сеанс UzSL. Для возобновления требуется новый выбор. Видео не отправляется. Сеть используется для получения ресурсов и для отдельного серверного режима.
+- Внешний [эксперимент на 1 456 выходов](../docs/RESEARCH_MODEL.md) работает по одному жесту в браузере. У него свои признаки, метки и результаты. Он не добавляет слов в основную историю.
 
-The automatic continuous segmenter is intentionally not enabled. A rolling isolated classifier emits a class during transitions, so class changes or confidence alone do not prove sign boundaries. Motion onset/offset policies need consented, expert-reviewed continuous recordings with repeated signs, coarticulation, static signs, and non-signing movement.
+## Сбор и обучение
 
-## State and recovery
-
-- Recognized words live in the frontend history service; the backend's 32-frame inference deque is transient per WebSocket connection.
-- Undo, selected-word removal, clear, copy, and mode switching do not alter the model contract.
-- Reconnect creates a fresh inference sequence but preserves the in-memory phrase. Stale socket messages and stale health-check responses are ignored.
-- A language switch closes UzSL inference; switching back reconnects without clearing phrase history.
-- Frontend caps send rate and buffered bytes. Backend permits one in-flight inference per connection and coalesces subsequent frame updates.
-
-## Data collection privacy
-
-The `/uzsl-data` page is separate from inference history. Capture requires an explicit consent checkbox and a start action. It stores only the 1,662-value vector plus timestamps and hand count in tab memory. Annotators can mark sign, transition, and non-sign segments; only sign segments with reviewed IDs enter isolated classification training. Entries can be deleted before export, and no automatic upload or persistent browser storage is used. The consent marker in an export records the collector's confirmation; it is not an electronic signature or proof of legal consent.
+В `#/uzsl-data` доступны локальные черновики после явного согласия и запуска записи. Хранятся координаты, время, число рук, псевдонимы и размеченные интервалы. При скрытии вкладки незавершённая запись сбрасывается. Отзыв согласия блокирует экспорт. Галочка не удостоверяет юридическую силу согласия. Закрытый процесс проверки прав, разметки и манифеста, разбиение по участникам и подготовка выпуска описаны в [инструкции](training/README.md). Тренировочные файлы недоступны публичному API.

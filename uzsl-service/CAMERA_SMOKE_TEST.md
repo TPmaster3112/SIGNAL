@@ -1,29 +1,26 @@
-# UzSL camera smoke test
+# Проверка с физической камерой
 
-This is a manual browser check. Automated unit tests do not access a physical camera and do not establish recognition accuracy.
+Для каждого испытания фиксируйте версию сборки, режим, семейство устройства, браузер, освещение, шаг и результат. Не прикладывайте лица, видео, координаты, документы или имена участников к публичным отчётам. Нужна проверка на компьютере и телефоне с согласия участников. Тестовые браузерные устройства не дают сведений о точности.
 
-## Start
+## Подготовка
 
-1. On Windows, run `START_UZSL_MODEL.bat` from the SIGNAL project root and keep its terminal open. The first run needs internet to install dependencies and retrieve the authorized checkpoint. On Linux/macOS, from the project root run `python3 -m venv .venv-uzsl`, activate that environment, then run `python -m pip install -r uzsl-service/requirements.txt`. Provide the authorized checkpoint at `uzsl-service/model/best_model.pth` or configure `MODEL_DOWNLOAD_URL` and optional `MODEL_DOWNLOAD_TOKEN` outside the repository. Start the API with `uvicorn backend.main:app --app-dir uzsl-service --host 127.0.0.1 --port 8000` and leave the terminal open.
-2. In a second terminal, run `npm run dev` from the project root and open the Vite URL on the same computer. Use `localhost` or HTTPS for camera access.
-3. Check `http://127.0.0.1:8000/api/health`. Continue only when `ready` is `true`, `classes` is `50`, and `sequenceFrames` is `32`.
-4. Open Talk, select **UzSL — 50 ta tanish ishora**, and grant the browser camera permission. Check the live preview, hand/landmark overlay, and FPS/status. The model service receives numeric landmarks, not image or video frames.
+Откройте `#/talk` по HTTPS или на localhost. В разработке используйте [инструкцию запуска](../README.md). Выберите UzSL. До выбора режима не должно быть запроса к камере, файлу весов, API или WebSocket. Держите плечи, лицо и обе руки в кадре при ровном освещении.
 
-## Exercise recognition and recovery
+1. Для локального режима выберите **Qurilmada tanish** и разрешите камеру. Сверьте кадр, зеркальное отображение, наложение точек, индикатор обеих рук и состояние модели. Проверьте, что браузер не отправляет координаты. Повторите с локальным файлом весов. Ошибочный файл должен приводить к понятному сообщению без передачи на сервер.
+2. Нажмите **To‘xtatish**. Проверьте остановку камеры. Для отдельного серверного испытания проверьте адрес и разрешение участника на передачу координат. При локальной разработке запустите [сервер](README.md). Для базовой модели ожидаются HTTP 200 на `/api/ready`, `ready=true`, `classes=50`, `sequenceFrames=32` на `/api/health`.
+3. Нажмите **Mahalliy serverga ulanish** или **Serverga yuborishga roziman** согласно выбранному адресу. Проверьте наличие только массива из 1 662 чисел и логического признака рук в каждом исходящем сообщении. Не сохраняйте трафик с данными участника. **Uzatishni to‘xtatish** должно останавливать передачу и закрывать сокет без повторных подключений.
 
-Use a quiet, well-lit area, keep the upper body and hands in frame, and use signs from the model's existing 50-class list. Record the browser, OS, camera, lighting, and observed behavior with each manual check; do not interpret one person's results as accuracy data.
+## Распознавание и восстановление
 
-1. In **Alohida ishoralar**, perform one sign. Confirm one history entry appears; lower both hands until the interface rearms; repeat the same sign and confirm a second entry appears.
-2. Perform two different signs in separate hand-visible periods and confirm the entries appear in order.
-3. Switch to **Ketma-ket · chegarani men belgilayman**. Keep hands visible, wait for a stable candidate, press **So‘zni qo‘shish · yangi chegara**, then perform another sign and explicitly add its candidate. Confirm each action adds exactly one entry. The mode intentionally requires a human boundary decision; automatic segmentation is not enabled.
-4. Check Undo, removal of one history item, **Yangi jumla**, and **Jumlani nusxalash**. Start another gesture while clearing the phrase; verify the in-progress candidate is suppressed until release and a fresh candidate arrives.
-5. While the phrase contains entries, stop/restart the local service or briefly disconnect the network. Confirm the status recovers, old predictions do not appear after reconnect, and the in-memory phrase remains. Change to another language and back to UzSL; confirm the phrase remains and UzSL reconnects.
-6. Deny camera permission (or use browser site settings to revoke it). Confirm an actionable error appears. Restore permission and use the retry action; confirm the stream and landmarks resume.
+Повторите тесты в обоих режимах. Для проверки используйте жесты из списка выбранной модели. Запишите ошибки распознавания отдельно от технических сбоев.
 
-Record each step as pass/fail with observations. These steps require an actual browser and camera; no automated result should be substituted for them.
+1. В **Alohida ishoralar** выполните один жест. Дождитесь добавления слова и убедитесь, что оно не повторяется при удержании рук. Уберите руки до сброса окна. Повторите жест. Затем выполните два разных жеста по очереди со сбросом между ними.
+2. В **Ketma-ket** оставьте руки в кадре и подтвердите каждую устойчивую гипотезу вручную. Проверьте, что повторное нажатие без новой гипотезы ничего не добавляет.
+3. Проверьте отмену, удаление одного слова, **Yangi jumla** и **Jumlani nusxalash**. Очистка в середине жеста должна подавлять текущую гипотезу до сброса.
+4. В активном серверном режиме прервите доступ к серверу и восстановите его. Должны сохраниться фраза и возможность повторного подключения без старой гипотезы. Смените язык и вернитесь. Для UzSL должен потребоваться новый выбор. Проверьте это также при скрытии вкладки и уходе со страницы.
+5. Отклоните запрос камеры. Восстановите разрешение в настройках браузера и повторите запуск. Проверьте сообщение об ошибке, отсутствие зависшего индикатора и корректность повторного запуска.
+6. В `#/uzsl-research` отдельно проверьте таймер, отмену, ручные границы, показ трёх вариантов, отказ от всех и отключение камеры. Эти варианты не должны попадать в фразу UzSL.
 
-## Collecting sequences
+## Сбор данных
 
-Open **UzSL ma’lumot yig‘ish**. Obtain informed consent before checking the consent box. Use a pseudonymous participant ID, a session ID, and only class IDs from a reviewed manifest. Start capture deliberately; annotate each sign, transition, or non-sign interval using **Отметить границу и следующий сегмент**; finish, review the landmark sequence, remove bad drafts, then use **Проверить и экспортировать JSON**. Drafts stay in tab memory and disappear when the tab closes. The recorder captures landmarks at up to 10 FPS, with per-utterance and per-tab limits shown in the interface. It stores no camera video and performs no upload.
-
-Keep exports access-controlled. Do not collect names, publish participant records, or use/re-distribute data without the required consent and rights. Validate the export and class manifest before training; see [training instructions](training/README.md) and [data source review](DATA_SOURCES.md). Training and evaluation need multiple participants and signer-held-out records. No training or accuracy measurement is implied by collecting or exporting data.
+Пройдите этапы [отбора и записи](training/README.md) с разрешённым проверенным манифестом. Проверьте ограничения 10 кадров/с, 300 на запись, 600 на вкладку, ручные границы, удаление черновика и блокирование экспорта при отзыве согласия. Убедитесь, что закрытие вкладки удаляет черновики из памяти. Скачанные файлы остаются на диске и требуют отдельной защиты и удаления по согласованным правилам.

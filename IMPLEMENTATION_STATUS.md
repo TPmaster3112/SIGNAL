@@ -1,10 +1,43 @@
-# SIGNAL — implementation status
+# SIGNAL · состояние реализации
 
-## Current product
+Обновлено 22 декабря 2026. Исходный срез проекта — `c28b02c`. Исторические документы в `docs/EXPANSION_V*.md` описывают отдельные этапы. Текущие следующие шаги и критерии собраны в [дорожной карте](docs/ROADMAP.md).
 
-SIGNAL is a privacy-first, local-first communication prototype. People can train a personal vocabulary of hand gestures, compose text, use browser speech features, and access quick phrase and emergency screens. It is not a general sign-language translator.
+## Что можно использовать
 
-## Implemented in this delivery
+- **Основной режим UzSL**. Исходные 50 идентификаторов сохранены. Окно 32 × 1 662, предобработка 32 × 708, размер модели 192, 50 логитов. Проверенный файл весов занимает 7 074 663 байта. Его SHA-256 равен `af1880b34f2fd06d31159c4aa3ed753031961f06a5523da7972c7576c8e49065`. Поддерживаются изолированные жесты и ручное подтверждение слов в последовательности. При отсутствии пары рук шесть принятых кадров подряд окно очищается.
+- **Приватность**. В `#/talk` пользователь выбирает вычисления на устройстве или отдельный сеанс передачи координат на конкретный сервер. Переключения на сервер при ошибке загрузки локальной модели нет. Веса проверяются при запуске и не включены в Git. Шрифты поставляются локально с лицензией OFL. Камера требует разрешения. Сервисы речи браузера могут обрабатывать звук удалённо.
+- **Отдельный эксперимент**. В `#/uzsl-research` доступен вывод опубликованной модели с 1 456 метками. Есть таймер, ручной захват, поиск, до трёх гипотез и отказ. Источник, отличия формата и ограничения описаны [отдельно](docs/RESEARCH_MODEL.md). Совпадение вычислений не устанавливает точность для новых участников. Словари двух моделей не объединялись.
+- **Сбор**. `#/collection-tasks` создаёт черновик или проверенный специалистом манифест со стабильным базовым префиксом, определениями новых жестов и отдельными контрольными классами. В `#/uzsl-data` проверяются согласие, границы, длительность, признаки рук и лимиты. Определения связаны с записью по хешу. Экспорт выполняется на устройство. `#/model-lab` принимает сводку покрытия без координат и кодов участников.
+- **Обучение**. Подготовка прав и доказательств, разбиение 70/15/15 по участникам, проверка повторов, обучение, сравнение и формирование пакета выполняются отдельно от браузера. Для обучения и проверки результатов обязательны проверенные разрешения и манифест целостности. Каталог обучения нельзя передать серверу как готовый выпуск. Нужны повторное сравнение, ручное решение и независимо переданная контрольная сумма. [Инструкция](uzsl-service/training/README.md).
+- **Личные жесты**. Локальная библиотека примеров, интервальные повторения, фильтр по языкам, фразы и речь остаются отдельными функциями. Классификатор шаблонов использует записи пользователя. Встроенный словарь и внешние ресурсы сами по себе не расширяют распознавание.
+
+## Проверено в облачной рабочей копии
+
+| Проверка | Наблюдение |
+| --- | --- |
+| Node.js и Python 3.11 на CPU | 110 тестов Node, 71 тест pytest, compileall и строгая проверка TypeScript прошли |
+| Сборка для Pages | Сборка прошла. Vite сообщает о крупных отложенных файлах словарей и TensorFlow.js |
+| Локальный FastAPI с исходными весами | HTTP 200 на health и ready, вывод по 32 искусственным кадрам, сброс окна, освобождение соединения |
+| ONNX / WebAssembly против PyTorch | Все выходы на 13 искусственных входах основной модели и 5 входах экспериментальной. Максимальное абсолютное расхождение логитов 5,49 × 10⁻⁶ и 1,72 × 10⁻⁵ соответственно, с округлением вверх |
+| Chromium, локальная сборка | 9 маршрутов на ширине 375 и 1 280 пикселей, нет запросов к другим доменам и вызовов камеры при начальной навигации. Проверены загрузка весов, отказ от неверного файла, остановка потоков, ручное согласие на сервер, таймер, отмена и гипотезы |
+| Связь интерфейса и Python | Искусственное испытание от отбора до экспорта и сводки Model Lab. Реальных участников, обучения и измерения точности в этом испытании нет |
+
+Для воспроизведения используйте [сборку](README.md), [тесты Python и сверку весов](uzsl-service/README.md). Из корня при работающем `npm run preview` с адресом API для Pages и установленными Playwright для Python и Chromium можно запустить следующие команды. Укажите свой путь к полученным на законном основании весам. Ни одна из команд не снимает человека.
+
+```sh
+python scripts/check_routes.py
+python scripts/check_browser.py --weights uzsl-service/model/best_model.pth --research /private/sign_model.pth
+python scripts/check_collection.py --python uzsl-service/.venv/bin/python
+```
+
+## Что ещё не подтверждено
+
+- Нет новых согласованных записей или проверенных новых обученных классов основной модели. Реальное обучение SIGNAL и замена исходной модели не производились. Права на обучение и повторную передачу данных требуют отдельных доказательств.
+- Неизвестные жесты могут ошибочно давать известные слова. Нет независимой оценки точности, проверки на физических камерах и доказательств качества для слитной жестовой речи. [Проверка устройства](uzsl-service/CAMERA_SMOKE_TEST.md) и [условия допуска](uzsl-service/RELEASE_CHECKLIST.md).
+- Сборка GitHub Pages и сервер Render независимы. Проверяйте публикацию Pages по SHA, версию и готовность Render по работающему экземпляру. Локальная проверка не подтверждает доступность или нагрузочные характеристики удалённого сервиса.
+
+<details>
+<summary>Предыдущие изменения личного словаря и интерфейса до c28b02c</summary>
 
 - Reworked the landing page into an Uzbek-language, youth-oriented soft-tech visual system with editorial typography, pastel glass surfaces, a layered 3D-style hand illustration, and restrained motion.
 - Updated the app header, navigation, footer, cards, buttons, and form controls to use the new visual system.
@@ -39,59 +72,4 @@ SIGNAL is a privacy-first, local-first communication prototype. People can train
 - Added an opt-in spaced review flow for the user's own gesture vocabulary, with self-rating and a browser-local review schedule.
 - Added a source-linked product research brief covering current learning products, documented pivots/discontinuations, lessons for SIGNAL, and launch gates.
 
-## Technical scope and limitations
-
-- Language tags scope only the user's own recorded gesture samples. The sign-language catalog is a resource directory, not a sign-to-sign-language translation model or a set of in-app lessons.
-- Direct links leave SIGNAL and open third-party sites. Their media and datasets are not copied into this project; commercial redistribution would require separate source and licensing review.
-- The current recognizer is template-based and uses the user's recorded examples. Multi-hand and facial grammar recognition are not implemented.
-- Text-to-speech and speech-to-text depend on browser support and voice availability. Browser speech recognition may use browser or vendor services; check the browser's own privacy behavior.
-- No paid API, cloud room, account, or secret key was added. Those require product decisions and credentials and would change the current local-first privacy model.
-
-## UzSL continuous recognition and data readiness
-
-- The existing 50-class checkpoint contract remains in place: 1,662 input landmark values, 32 temporal frames, 708 preprocessed channels, and 50 outputs.
-- Talk has an isolated-sign fallback and a manual-boundary sequence mode. The latter allows hands to remain visible between confirmed words; it is human-segmented output, not automatic continuous sign-language translation.
-- The browser maintains bounded landmark transmission and smoothing; the backend has one inference worker per WebSocket connection and coalesces frame updates while inference runs. Reconnect resets transient inference state and preserves the in-memory confirmed phrase.
-- The separate data-collection page records consented, manually segmented landmarks only, keeps drafts in tab memory, supports sequence review/deletion, and validates before JSON export. The training pipeline validates exports, uses participant-grouped splits, reports per-class metrics/confusion matrix, and keeps experiments separate from runtime configuration.
-- The project contains no approved continuous-sign dataset or participant-held-out validation data. Do not make accuracy claims, replace the checkpoint, add unsupported classes, or enable automatic segmentation until suitable reviewed data and evaluation exist.
-- See [camera smoke test](./uzsl-service/CAMERA_SMOKE_TEST.md), [training instructions](./uzsl-service/training/README.md), [data source review](./uzsl-service/DATA_SOURCES.md), and [release checklist](./uzsl-service/RELEASE_CHECKLIST.md).
-
-## Dataset integrity and class-manifest layer (Sprint 1)
-
-- Added a versioned dataset integrity layer in TypeScript (`src/types/uzslDatasetIntegrity.ts`, `src/services/uzslDatasetIntegrity.ts`) and a matching Python implementation (`uzsl-service/training/dataset_integrity.py`). Both use the same canonical JSON and SHA-256 contract.
-- Added a stable identity contract that distinguishes the dictionary concept ID (`uzsl:concept:<class>`), sign definition ID (`uzsl:signdef:v1:<class>`), deterministic dataset sample ID (`uzsl:sample:<16 hex>`), recognition class ID (`uzsl:recognition-class:<class>`), and model output index. Class identity validation preserves the exact 50 baseline class IDs and output order as an immutable prefix, while display glosses are not part of identity.
-- Added fail-closed authorization validation: every training-eligible sample requires verified source provenance, an active verified explicit permission or verified applicable license permitting ML training, verified granted participant consent, a participant pseudonym, sign-definition/recognition-class references, and a valid 1662-value landmark payload. Missing, unverified, revoked, pending, or non-training permission/consent records are rejected.
-- Added quality and duplicate validation: schema/version, finite timestamps and landmarks, contiguous human-marked segments, minimum sign length, usable hand-visible frames, and duplicate detection over canonical content hashes.
-- Added deterministic participant-separated train/validation/test splitting. It fails closed when fewer than three participants exist, when ratios are invalid, or when participant groups would be empty; it never falls back to random sample splitting.
-- Added canonical reproducible manifest generation and verification containing schema version, dataset identity/version, class manifest, authorized sample IDs, source/permission/consent references, split assignments, preprocessing configuration (`1662` raw values to `32 x 708`), content hashes, and `manifestSha256`.
-- Integrated integrity verification with `uzslDatasetRegistry.ts`, `uzslTrainingPipeline.ts`, and `uzsl-service/training/validate_dataset.py`. The integrity manifest is optional for existing dry-run/offline registry and pipeline paths for backward compatibility, and is verified strictly when supplied.
-- Synthetic fixtures used by tests are marked synthetic and are never treated as training eligible. No real dataset, license, consent record, annotation, or model result was fabricated.
-
-Limitations:
-
-- No authorized continuous-sign dataset or verified real participant-consent records exist yet, so no real training was run and the production checkpoint was not replaced or promoted.
-- The integrity manifest is not automatically produced by the browser data-collection page; it must be built from a dataset plus explicit provenance, permission, consent, and reviewed identity class manifest inputs.
-
-## Build
-
-```sh
-npm install
-npm run build
-npm test
-npm run dev
-```
-
-Verification:
-
-- `npx tsc --noEmit` passes; `npm run build` passes TypeScript and Vite (Vite reports the existing large-bundle warning and ignored `use client` directive).
-- `npm test`: 87 tests pass, 0 failed, including 11 dataset integrity tests such as identity/schema validation, authorization fail-closed cases, malformed landmarks, duplicate detection, participant-leakage rejection, deterministic splitting, manifest tamper detection, registry/pipeline integration, and the cross-language TypeScript/Python canonical manifest SHA-256 agreement test.
-- Training Python unittest suite: 34 tests pass, 0 failed, 0 skipped, including 9 dataset integrity tests and the cross-language manifest hash check.
-- Backend Python unittest suite: 11 tests pass, 0 failed. The timing-sensitive WebSocket inference tests can fail when run under heavy concurrent CPU load; they pass when run without contention.
-- Python `compileall` passes for backend and training modules.
-- Physical camera behavior, browser permission UX, actual signer predictions, and production Render startup/load/latency have not been tested in this environment. Follow the manual camera smoke test before practical sign-recognition evaluation.
-
-## Readiness assessment
-
-This is a prototype ready for supervised practical testing, not a production-ready or universally competitive sign-language translation service. Personal gesture recognition uses user-recorded samples. UzSL uses an existing isolated-sign checkpoint plus manual word boundaries. A public continuous-recognition release still needs real-device/browser QA, testing with Deaf and hard-of-hearing users, measured recognition/segmentation quality across participants and conditions, hosting resource measurements, and appropriate community, data-rights, and licensing review.
-
-The practice queue teaches recall of a user's own labels only. It does not contain community-reviewed teaching material for the ten listed sign languages.
+</details>

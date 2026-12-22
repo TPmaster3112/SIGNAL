@@ -31,8 +31,12 @@ This document records the verified dataset access and licensing investigation fo
    - Compatibility & Assessment: Single-signer results do not establish cross-signer generalization. The 63-dimensional, 30-frame MediaPipe Hands input is structurally incompatible with SIGNAL's `32 × 708` (`1662`-raw Holistic) dynamic model. If authorized multi-signer data becomes available, it should be modeled as a separate experimental alphabet classifier, not merged into the 50-class model.
    - Status: **BLOCKED** (not downloadable, license unverified, single-signer, schema incompatible with 32 × 708).
 
-## Summary
+5. **Статический алфавит**. [Mrkomiljon/uzbek-sign-language](https://github.com/Mrkomiljon/uzbek-sign-language) описывает 2 800 изображений и 28 классов. Разрешение на обучение SIGNAL не подтверждено. Статические изображения не заменяют последовательности движений.
 
-- **Legitimate new UzSL classes obtained**: `0`
-- **Production trained classes**: `50` (indices `0..49`, unchanged)
-- **Experimental model trained**: `No` (blocked on legitimate licensed data and external training worker)
+6. **Внешняя модель для проверки гипотез**. [Проект Sayfullo Bo‘rixonzoda на фиксированной версии](https://github.com/sayfullo1994sm-byte/uzbek-sign-language-ai/tree/2fec9468f37f772b16a35a81cd3cf8d8aa7d15c6) содержит проектную лицензию MIT и опубликованные веса с 1 456 выходами. Для отдельного браузерного вывода проверены байты модели, порядок меток и вычисления. [Сведения о воспроизводимости](../docs/RESEARCH_MODEL.md). Источник не предоставил SIGNAL подтверждённых согласий на обучение по записям. Мы не используем их в обучении и не выдаём список меток за независимо проверенные жесты.
+
+## Статус прав и данных
+
+- В основной модели 50 исходных классов с индексами от 0 до 49. Путь к исходным весам закреплён за конкретной версией. Веса не включены в Git и сборку Pages. Права на перераспространение требуют отдельной проверки.
+- Новых проверенных записей для обучения SIGNAL и новых обученных классов в основной модели пока нет. Обучение с реальными участниками не запускалось.
+- Локальная среда обучения на CPU подготовлена. Следующие зависимости — подтверждение определений носителем UzSL, разрешения и независимые группы участников. См. [порядок приёма](training/README.md), [проверку CAU](../docs/DATASET_ACCESS_CAU_500.md) и [черновик запроса](DATA_PERMISSION_REQUEST_CAU.md). Письмо не отправлялось.
