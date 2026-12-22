@@ -7,6 +7,8 @@ export interface UzslLandmarkFrame {
 export interface UzslAnnotatedSegment {
   kind: 'sign' | 'transition' | 'non-sign';
   gloss: string;
+  /** Captured definition of an expanded sign, independent of later additions. */
+  definitionSha256?: string;
   startFrame: number;
   endFrame: number;
 }
@@ -114,6 +116,10 @@ export function validateUzslLandmarkDataset(value: unknown): string[] {
       if (!['sign', 'transition', 'non-sign'].includes(segment.kind)) {
         errors.push(`${prefix}.segments[${segmentIndex}].kind must be sign, transition, or non-sign`);
       }
+      if (segment.definitionSha256 !== undefined && (segment.kind !== 'sign' ||
+          typeof segment.definitionSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(segment.definitionSha256))) {
+        errors.push(`${prefix}.segments[${segmentIndex}] invalid sign definition digest`);
+      }
       if (segment.kind === 'sign' && !segment.gloss?.trim()) {
         errors.push(`${prefix}.segments[${segmentIndex}].gloss is required for signs`);
       }
@@ -171,6 +177,7 @@ export interface UzslClassManifest {
   modelVersion?: string;
   reviewedBy: string;
   baselineCheckpointSha256?: string;
+  preprocessingContract?: {rawVectorSize: number; sequenceFrames: number; channels: number};
   classes: UzslManifestClassEntry[];
 }
 
@@ -183,6 +190,16 @@ export function validateUzslClassManifest(
   const manifest = value as Partial<UzslClassManifest>;
   if (manifest.schema !== 'signal.uzsl.class-manifest' || manifest.schemaVersion !== 1) {
     errors.push('Unsupported class manifest schema/version');
+  }
+  if ('synthetic' in manifest && manifest.synthetic !== false) errors.push('Synthetic class manifest');
+  if (manifest.baselineCheckpointSha256 !== undefined &&
+      manifest.baselineCheckpointSha256 !== 'af1880b34f2fd06d31159c4aa3ed753031961f06a5523da7972c7576c8e49065') {
+    errors.push('Incorrect baseline checkpoint digest');
+  }
+  const contract = manifest.preprocessingContract;
+  if (contract !== undefined && (contract?.rawVectorSize !== 1662 || contract?.sequenceFrames !== 32 ||
+      contract?.channels !== 708 || Object.keys(contract).length !== 3)) {
+    errors.push('Incompatible preprocessing contract');
   }
   if (manifest.language !== 'uzsl') errors.push('Class manifest language must be uzsl');
   if (typeof manifest.reviewedBy !== 'string' || !manifest.reviewedBy.trim() || manifest.reviewedBy.startsWith('REPLACE_')) errors.push('Class manifest reviewedBy is required');
@@ -200,7 +217,7 @@ export function validateUzslClassManifest(
       errors.push(`classes[${index}] must be an object`);
       return;
     }
-    if (typeof entry.id !== 'string' || !/^[a-z0-9_']+$/.test(entry.id) ||
+    if (typeof entry.id !== 'string' || !/^[a-z0-9_']{1,128}$/.test(entry.id) ||
         typeof entry.gloss !== 'string' || !entry.gloss.trim() ||
         typeof entry.reviewedBy !== 'string' || !entry.reviewedBy.trim() || entry.reviewedBy.startsWith('REPLACE_')) {
       errors.push(`classes[${index}] must include non-empty id, gloss, and reviewedBy`);

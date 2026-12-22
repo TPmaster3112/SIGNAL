@@ -9,6 +9,7 @@ import numpy as np
 from backend.config import DEFAULT_SIGNS
 from .dataset_integrity import compute_participant_split, DEFAULT_SPLIT_POLICY
 from .registry_validators import BASELINE_CHECKPOINT_SHA256
+from .pipeline_v5 import canonical_json_hash
 
 
 def _unique_fields(pairs):
@@ -54,7 +55,7 @@ def validate_classes(manifest, *, full_prefix=False):
     labels = []
     for index, item in enumerate(classes):
         if (not isinstance(item, dict) or not _text(item.get("id")) or not _text(item.get("gloss"))
-                or not re.fullmatch("[a-z0-9_']+", item["id"])):
+                or not re.fullmatch("[a-z0-9_']{1,128}", item["id"])):
             errors.append(f"classes[{index}] needs a valid id and gloss")
             continue
         label = item["id"]
@@ -96,6 +97,7 @@ def validate_inputs(dataset, manifest, *, require_coverage=True):
     if errors:
         return errors
     labels = [item["id"] for item in manifest["classes"]]
+    definitions = {item["id"]: canonical_json_hash(item) for item in manifest["classes"]}
     participant_ids = set()
     utterance_ids = set()
     observed_labels = set()
@@ -182,9 +184,12 @@ def validate_inputs(dataset, manifest, *, require_coverage=True):
                 sign_segment_count += 1
                 if label not in labels:
                     errors.append(f"{prefix}.segments[{segment_index}] class ID {label!r} is absent from the reviewed manifest")
+                elif label not in DEFAULT_SIGNS or "definitionSha256" in segment:
+                    if segment.get("definitionSha256") != definitions[label]:
+                        errors.append(f"{prefix}.segments[{segment_index}] missing or changed sign definition")
                 observed_labels.add(label)
-            elif label:
-                errors.append(f"{prefix}.segments[{segment_index}] non-sign segments cannot have a class gloss")
+            elif label or "definitionSha256" in segment:
+                errors.append(f"{prefix}.segments[{segment_index}] non-sign segments cannot have a class gloss or definition")
             start, end = segment.get("startFrame"), segment.get("endFrame")
             if type(start) is not int or type(end) is not int or start != next_start or end <= start or end > len(frames):
                 errors.append(f"{prefix}.segments[{segment_index}] frame range must be valid, contiguous, and half-open")

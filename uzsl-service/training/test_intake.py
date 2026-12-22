@@ -249,3 +249,22 @@ def test_coverage_cli_accepts_incomplete_intake_and_excludes_identifiers(tmp_pat
     assert all(key not in target.read_text() for key in ("signer-0", "session-a", "landmarks", "trainingEligible"))
     with pytest.raises(ValueError, match="seed"):
         coverage(dataset, baseline(), -1)
+
+
+def test_recorded_expansion_must_match_its_reviewed_definition():
+    from .pipeline_v5 import canonical_json_hash
+
+    manifest = baseline()
+    label = dict(id="fixture_label", gloss="Test only", description="Test fixture",
+                 reviewStatus="approved", reviewedBy="test", evaluationOnly=True)
+    manifest["classes"].append(label)
+    data = make_dataset()
+    segment = data["utterances"][0]["segments"][0]
+    segment["gloss"] = label["id"]
+    assert "definition" in " ".join(validate_inputs(data, manifest, require_coverage=False))
+    segment["definitionSha256"] = canonical_json_hash(label)
+    assert not validate_inputs(data, manifest, require_coverage=False)
+    for changed in ({"description": "redefined"}, {"evaluationOnly": False}, {"reviewedBy": "new-test"}):
+        altered = copy.deepcopy(manifest)
+        altered["classes"][-1].update(changed)
+        assert "definition" in " ".join(validate_inputs(data, altered, require_coverage=False))

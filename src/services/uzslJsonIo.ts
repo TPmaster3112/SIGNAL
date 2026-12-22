@@ -24,23 +24,11 @@ export async function readAndValidateJsonFile<T>(
     };
   }
 
-  let parsed: unknown;
   try {
-    const text = await file.text();
-    parsed = JSON.parse(text);
-  } catch (err) {
-    return {
-      ok: false,
-      errors: [`Malformed JSON: ${err instanceof Error ? err.message : 'parse error'}`],
-    };
+    return parseAndValidateJsonString(await file.text(), validator);
+  } catch {
+    return { ok: false, errors: ['Could not read JSON file.'] };
   }
-
-  const errors = validator(parsed);
-  if (errors.length > 0) {
-    return { ok: false, errors };
-  }
-
-  return { ok: true, data: parsed as T, errors: [] };
 }
 
 export function parseAndValidateJsonString<T>(
@@ -53,15 +41,15 @@ export function parseAndValidateJsonString<T>(
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawText);
-  } catch (err) {
-    return {
-      ok: false,
-      errors: [`Malformed JSON: ${err instanceof Error ? err.message : 'parse error'}`],
-    };
+  } catch {
+    // JSON.parse errors can include fragments of sensitive input.
+    return { ok: false, errors: ['Malformed JSON.'] };
   }
-  const errors = validator(parsed);
-  if (errors.length > 0) {
-    return { ok: false, errors };
+  try {
+    const errors = validator(parsed);
+    if (errors.length > 0) return { ok: false, errors };
+    return { ok: true, data: parsed as T, errors: [] };
+  } catch {
+    return { ok: false, errors: ['Invalid JSON structure.'] };
   }
-  return { ok: true, data: parsed as T, errors: [] };
 }

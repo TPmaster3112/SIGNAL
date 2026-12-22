@@ -76,3 +76,28 @@ test('reject participant details, approval shortcuts and internally inconsistent
     assert.ok(validateCoverage(report).length);
   }
 });
+
+test('manifest rejects incompatible baseline contracts, marked fixtures and unservable IDs', () => {
+  for (const change of [{synthetic:true},{baselineCheckpointSha256:'bad'},
+        {preprocessingContract:null},{preprocessingContract:{...baseline.preprocessingContract,sequenceFrames:16}}]) {
+    assert.ok(validateUzslClassManifest({...baseline,...change},ids).length);
+  }
+  const proposed=pilotManifest(baseline,pilot,{rahmat:{status:'approved',evaluationOnly:false,description:'test'}},'test',false);
+  proposed.classes.at(-1).id='x'.repeat(129);
+  assert.ok(validateUzslClassManifest(proposed,ids).length);
+});
+
+test('import failures never echo the private contents of a JSON file or throw into the page', async () => {
+  const {readAndValidateJsonFile,parseAndValidateJsonString}=load('uzslJsonIo');
+  const fail=()=>{throw new Error('private-test-value');};
+  const file={name:'data.json',type:'application/json',size:20,text:async ()=>'{"a":1}'};
+  for(const result of [
+    parseAndValidateJsonString('private-test-value',fail),
+    parseAndValidateJsonString('{}',fail),
+    await readAndValidateJsonFile(file,fail),
+    await readAndValidateJsonFile({...file,text:fail},fail),
+  ]) {
+    assert.equal(result.ok,false);
+    assert.ok(!JSON.stringify(result).includes('private-test-value'));
+  }
+});

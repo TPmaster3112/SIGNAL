@@ -61,13 +61,16 @@ def check(page, directory, url, python):
     start.click()
     page.get_by_text(re.compile(r"Запись активна.*\b[1-9]\d+ кадров")).wait_for()
     button("Завершить").click()
-    consent.uncheck()
+    button("Выключить камеру").click()
     page.wait_for_function("testTracks.length && testTracks.every(t => t.readyState === 'ended')")
     export = download("Проверить и экспортировать landmarks", "synthetic-test.json")
     info = json.loads(export.read_text())
     frames = info["utterances"][0]["frames"]
     assert all(len(f["landmarks"]) == 1662 and f["handCount"] == 2 for f in frames)
     assert all(b["timestampMs"] - a["timestampMs"] >= 100 for a, b in zip(frames, frames[1:]))
+    assert len(info["utterances"][0]["segments"][0]["definitionSha256"]) == 64
+    consent.uncheck()
+    assert button("Проверить и экспортировать landmarks").is_disabled()
     button("Удалить запись").click()
     assert button("Проверить и экспортировать landmarks").is_disabled()
     print("Draft rejected. Explicit test selection, consent, fake camera, boundaries, export and deletion passed.")

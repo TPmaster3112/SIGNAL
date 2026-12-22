@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { hashCanonicalObject } from '../services/uzslHash';
 import { readAndValidateJsonFile } from '../services/uzslJsonIo';
 import { cameraService } from '../services/camera';
 import { handTrackingService, type HandTrackingResult } from '../services/handTracking';
@@ -30,6 +31,7 @@ export default function UzSLDataCollectionPage() {
   const [participantId, setParticipantId] = useState('');
   const [sessionId, setSessionId] = useState(`session-${new Date().toISOString().slice(0, 10)}`);
   const [consentConfirmed, setConsentConfirmed] = useState(false);
+  const [cameraEnabled, setCameraEnabled] = useState(false);
   const [currentGloss, setCurrentGloss] = useState('');
   const [currentSegmentKind, setCurrentSegmentKind] = useState<'sign' | 'transition' | 'non-sign'>('sign');
   const [nextGloss, setNextGloss] = useState('');
@@ -46,6 +48,7 @@ export default function UzSLDataCollectionPage() {
   const [isPlayingPreview, setIsPlayingPreview] = useState(false);
   const [error, setError] = useState('');
   const previewDraft = drafts.find((draft) => draft.id === previewDraftId) || null;
+  const currentDefinition = classManifest?.classes.find(entry => entry.id === currentGloss);
   const currentClassRepetitions = currentGloss
     ? drafts.reduce((count, draft) => count + draft.segments.filter((segment) => segment.kind === 'sign' && segment.gloss === currentGloss).length, 0)
     : 0;
@@ -75,22 +78,46 @@ export default function UzSLDataCollectionPage() {
   };
 
   useEffect(() => {
-    if (!consentConfirmed) { setTracking(null); return; }
+    if (!consentConfirmed || !cameraEnabled) {
+      setTracking(null);
+      const canvas = canvasRef.current;
+      if (canvas) canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
 
     let active = true;
+    const stopCapture = () => {
+      if (!active) return;
+      setCameraEnabled(false);
+      if (captureRef.current) {
+        captureRef.current = null;
+        setIsRecording(false);
+        setSegments([]);
+        setFrameCount(0);
+        setError('Камера выключена. Незавершённая запись отменена, сохранённые черновики остались в этой вкладке.');
+      }
+    };
+    const onVisibility = () => { if (document.hidden) stopCapture(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', stopCapture);
     const unsubscribeCamera = cameraService.subscribe((camera) => {
       if (camera.error) setCameraError(camera.error);
       else setCameraError('');
       if (videoRef.current && camera.stream) videoRef.current.srcObject = camera.stream;
     });
     const unsubscribeTracking = handTrackingService.subscribe((state) => {
+      if (state.state === 'error') {
+        setCameraError('Не удалось отследить руки. Выключите камеру и попробуйте ещё раз.');
+        stopCapture();
+        return;
+      }
       const result = state.result;
       setTracking(result);
       if (result && canvasRef.current && videoRef.current) {
         handTrackingService.drawLandmarks(canvasRef.current, videoRef.current);
       }
       const capture = captureRef.current;
-      if (!capture || !result?.signVector || result.signVector.length !== 1662) return;
+      if (!active || document.hidden || !capture || !result?.signVector || result.signVector.length !== 1662) return;
       if (capture.frames.length >= capture.maxFrames) {
         if (!capture.limitReported) {
           capture.limitReported = true;
@@ -109,12 +136,15 @@ export default function UzSLDataCollectionPage() {
       setFrameCount(capture.frames.length);
     });
 
-    void cameraService.start();
-    void cameraService.getDevices();
-    void handTrackingService.initialize().then((ready) => {
+    void cameraService.start().then(async (stream) => {
+      if (!active) return;
+      if (!stream) { stopCapture(); return; }
+      stream.getVideoTracks()[0]?.addEventListener('ended', stopCapture, { once: true });
+      const ready = await handTrackingService.initialize();
       if (!active) return;
       if (!ready) {
-        setCameraError('MediaPipe Holistic yuklanmadi. Internet aloqasini tekshiring.');
+        setCameraError('Не удалось загрузить MediaPipe. Проверьте соединение.');
+        stopCapture();
         return;
       }
       if (videoRef.current) void handTrackingService.start(videoRef.current);
@@ -123,12 +153,15 @@ export default function UzSLDataCollectionPage() {
     return () => {
       active = false;
       captureRef.current = null;
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', stopCapture);
+      if (videoRef.current) videoRef.current.srcObject = null;
       unsubscribeCamera();
       unsubscribeTracking();
       handTrackingService.stop();
       cameraService.stop();
     };
-  }, [consentConfirmed]);
+  }, [consentConfirmed, cameraEnabled]);
 
   useEffect(() => {
     if (!isRecording && drafts.length === 0) return;
@@ -202,7 +235,7 @@ export default function UzSLDataCollectionPage() {
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{2,39}$/.test(participantId.trim())) return setError('ID участника должен быть псевдонимным кодом 3–40 символов: буквы, цифры, _ или -. Не вводите имя или контакты.');
     if (!/^[A-Za-z0-9_-]{3,60}$/.test(sessionId.trim())) return setError('ID сессии должен содержать только буквы, цифры, _ или -.');
     if (currentSegmentKind === 'sign' && !currentGloss.trim()) return setError('Avval birinchi ishora glossini kiriting.');
-    if (!tracking) return setError('Kamera kuzatuvi hali tayyor emas.');
+    if (!cameraEnabled || !tracking) return setError('Kamera kuzatuvi hali tayyor emas.');
     const storedFrames = drafts.reduce((sum, draft) => sum + draft.frames.length, 0);
     const maxFrames = Math.min(MAX_FRAMES_PER_UTTERANCE, MAX_DRAFT_FRAMES_PER_TAB - storedFrames);
     if (maxFrames < (currentSegmentKind === 'sign' ? 8 : 2)) return setError('Xotira chegarasiga yetdi. Eksport qiling yoki o‘chirish orqali joy bo‘shating.');
@@ -272,7 +305,11 @@ export default function UzSLDataCollectionPage() {
       boundaryMethod: 'human-marked',
       nominalSampleRateHz: 10,
       frames: capture.frames,
-      segments: finalSegments,
+      segments: finalSegments.map(segment => {
+        if (segment.kind !== 'sign' || BASE_CLASS_IDS.includes(segment.gloss)) return segment;
+        const definition = classManifest?.classes.find(entry => entry.id === segment.gloss);
+        return definition ? { ...segment, definitionSha256: hashCanonicalObject(definition) } : segment;
+      }),
     };
     captureRef.current = null;
     setIsRecording(false);
@@ -285,6 +322,7 @@ export default function UzSLDataCollectionPage() {
       setError('Yaroqli yozuv uchun kamida bitta belgilangan ishora va ikki kadr kerak.');
       return;
     }
+    setError('');
     setDrafts((previous) => [...previous, recording]);
     setFrameCount(0);
   };
@@ -298,6 +336,7 @@ export default function UzSLDataCollectionPage() {
   };
 
   const exportDataset = () => {
+    if (!consentConfirmed || isRecording) return;
     const dataset = buildUzslLandmarkDataset(drafts);
     const problems = validateUzslLandmarkDataset(dataset);
     if (problems.length) return setError(problems.join(' '));
@@ -347,7 +386,7 @@ export default function UzSLDataCollectionPage() {
         <div className="space-y-4 rounded-2xl border border-white/10 bg-white/[0.035] p-4 sm:p-5">
           <label className="block space-y-1 text-sm text-white/75">
             Псевдонимный ID участника
-            <input className="input w-full" value={participantId} onChange={(event) => { setParticipantId(event.target.value); setConsentConfirmed(false); }} placeholder="например, signer-001 — не имя" disabled={isRecording || drafts.length > 0} />
+            <input className="input w-full" value={participantId} onChange={(event) => { setParticipantId(event.target.value); setConsentConfirmed(false); setCameraEnabled(false); }} placeholder="например, signer-001 — не имя" disabled={isRecording || drafts.length > 0} />
           </label>
           <div className="space-y-2 rounded-lg border border-white/10 p-3">
             <p className="text-sm text-white/75">Словарь для сбора: {classOptions.length} классов</p>
@@ -357,7 +396,7 @@ export default function UzSLDataCollectionPage() {
           </div>
           <label className="block space-y-1 text-sm text-white/75">
             ID сессии
-            <input className="input w-full" value={sessionId} onChange={(event) => { setSessionId(event.target.value); setConsentConfirmed(false); }} disabled={isRecording} />
+            <input className="input w-full" value={sessionId} onChange={(event) => { setSessionId(event.target.value); setConsentConfirmed(false); setCameraEnabled(false); }} disabled={isRecording} />
           </label>
           {!isRecording ? (
             <>
@@ -405,14 +444,24 @@ export default function UzSLDataCollectionPage() {
             </>
           )}
           <label className="flex gap-3 text-sm leading-relaxed text-white/70">
-            <input type="checkbox" checked={consentConfirmed} onChange={(event) => setConsentConfirmed(event.target.checked)} disabled={isRecording} className="mt-1 accent-green-400" />
+            <input type="checkbox" checked={consentConfirmed} onChange={(event) => {
+              if (!event.target.checked && isRecording) cancelRecording();
+              setConsentConfirmed(event.target.checked);
+              setCameraEnabled(event.target.checked);
+            }} className="mt-1 accent-green-400" />
             Участник дал явное информированное согласие на локальную запись landmarks для исследования и возможного обучения.
           </label>
+          {currentSegmentKind === 'sign' && currentDefinition?.description &&
+            <p className="rounded-lg bg-white/5 p-3 text-sm break-words">{currentDefinition.description}</p>}
+          {consentConfirmed && <button className="btn btn-outline btn-sm" type="button" onClick={() => {
+            if (cameraEnabled && isRecording) cancelRecording();
+            setCameraEnabled(!cameraEnabled);
+          }}>{cameraEnabled ? 'Выключить камеру' : 'Включить камеру'}</button>}
           <p className="text-xs leading-relaxed text-white/45">
             Координаты лица, тела и рук чувствительны. Согласие на запись само по себе не разрешает обучение. После экспорта удалите черновики перед сменой участника. Экспортируйте файл локально и не публикуйте записи без отдельного разрешения на распространение.
           </p>
           {!isRecording ? (
-            <button type="button" className="btn btn-accent w-full" onClick={startRecording} disabled={!consentConfirmed || !tracking || readingManifest}>Начать запись последовательности</button>
+            <button type="button" className="btn btn-accent w-full" onClick={startRecording} disabled={!consentConfirmed || !cameraEnabled || !tracking || readingManifest}>Начать запись последовательности</button>
           ) : (
             <div className="space-y-3">
               <p className="text-sm text-green-200" aria-live="polite">Запись активна · {frameCount} кадров · {segments.length} границ размечено</p>
@@ -435,7 +484,7 @@ export default function UzSLDataCollectionPage() {
             <p className="mt-1 text-sm text-white/50">Проверьте метки и число кадров, удалите ошибочные записи, затем экспортируйте JSON.</p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <button type="button" className="btn btn-accent" onClick={exportDataset} disabled={drafts.length === 0}>Проверить и экспортировать landmarks</button>
+            <button type="button" className="btn btn-accent" onClick={exportDataset} disabled={!consentConfirmed || isRecording || drafts.length === 0}>Проверить и экспортировать landmarks</button>
             {classManifest && <button type="button" className="btn btn-outline" onClick={exportClassManifest}>Экспортировать class manifest</button>}
           </div>
         </div>
