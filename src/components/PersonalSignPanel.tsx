@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import type { Landmark } from '../services/handTracking';
 import { buildSignTemplates, personalConfig, evaluateVocabulary, recognizeGesture } from '../services/recognition';
 import { useSignStore, type Sign } from '../store/signStore';
-import { PersonalRecorder } from './PersonalRecorder';
+import { TimedGestureRecorder } from './TimedGestureRecorder';
 import { showError } from './Toaster';
 
 export function PersonalSignPanel({ sign, active, onActive }: {
@@ -72,7 +72,7 @@ export function PersonalSignPanel({ sign, active, onActive }: {
     </fieldset>
     {testing && !canTest ?
       <p>Для проверки запишите по {required} примеров этого и ещё одного жеста. Старайтесь повторить движение в разном темпе.</p>
-      : <PersonalRecorder hands={paired ? 2 : 1} testing={testing}
+      : <TimedGestureRecorder hands={paired ? 2 : 1} testing={testing}
           onActive={value => { if (value) setFeedback(''); onActive(value); }} onComplete={complete} />}
     {feedback && <p role="status" className="break-words text-green-200">{feedback}</p>}
     {!testing && total > 0 && <div>

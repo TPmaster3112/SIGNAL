@@ -24,7 +24,7 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 
 В Windows при наличии файла весов можно запустить `START_UZSL_MODEL.bat` из корня. Для разработки URL модели по умолчанию — `http://127.0.0.1:8000`. Убедитесь, что `GET /api/health` возвращает ожидаемую версию, 50 классов и 32 кадра, а `GET /api/ready` возвращает HTTP 200. Число 50 относится только к исходной версии.
 
-Для дополнительной сверки браузерных графов установите `python -m pip install -r requirements-interop.txt`. Команда `python -m tools.browser_baseline` сверяет ONNX и PyTorch. Команда `python -m tools.verify_wasm` запускает тот же JS-движок, что использует приложение. Добавьте `--research /private/sign_model.pth` для независимой проверки [экспериментальной модели](../docs/RESEARCH_MODEL.md). Эти тесты проверяют вычисления, не точность распознавания.
+Для дополнительной сверки браузерных графов установите `python -m pip install -r requirements-interop.txt`. Команда `python -m tools.browser_baseline` сверяет ONNX и PyTorch. Команда `python -m tools.verify_wasm` запускает тот же JS-движок, что использует приложение. Добавьте `--research /private/sign_model.pth` для независимой проверки [экспериментальной модели](../docs/RESEARCH_MODEL.md). Команда `python -m tools.verify_clip` сравнивает распределение кадров целого жеста во времени с Python и проверяет выход модели на тех же входах. Тесты проверяют вычисления. Для измерения точности нужны реальные записи.
 
 ## Docker и Render
 

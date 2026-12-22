@@ -9,6 +9,9 @@ export function UzslSessionControls({ session }: { session: ReturnType<typeof us
         <h3 className="font-display font-bold text-lg" id="uzsl-provider">
           UzSL · {session.classIds.length} ta alohida ishora
         </h3>
+        <Link className="text-lime underline text-sm" to="/uzsl-clip">
+          Bitta ishorani to‘liq tekshirish
+        </Link>
         <Link className="text-lime underline text-sm" to="/uzsl-research">
           Tajriba · 1 456 ta model yorlig‘i
         </Link>

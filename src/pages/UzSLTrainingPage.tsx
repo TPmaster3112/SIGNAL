@@ -62,7 +62,10 @@ export default function UzSLTrainingPage() {
         <h1 className="text-4xl font-semibold text-white md:text-6xl">
           Изучение <span className="text-green-400">UzSL</span>
         </h1>
-        <Link className="inline-flex text-green-300 underline underline-offset-4" to="/uzsl-research">Эксперимент · попробовать другую модель UzSL в браузере →</Link>
+        <div className="flex flex-wrap gap-4 text-green-300 underline underline-offset-4">
+          <Link to="/uzsl-clip">Проверить целый жест с камеры →</Link>
+          <Link to="/uzsl-research">Эксперимент · другая модель UzSL →</Link>
+        </div>
         <p className="max-w-2xl text-white/55">
           Изучай 50 жестов, входящих в обученную модель узбекского
           жестового языка. Выбирай категорию и открывай карточки.
@@ -165,7 +168,7 @@ export default function UzSLTrainingPage() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="uzsl-detail-title"
-            className="w-full max-w-lg rounded-3xl border border-white/10 bg-[#111815] p-7 shadow-2xl"
+            className="max-h-[90dvh] w-full max-w-lg overflow-auto rounded-3xl border border-white/10 bg-[#111815] p-7 shadow-2xl"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -198,7 +201,10 @@ export default function UzSLTrainingPage() {
                 Есть в обученной модели распознавания
               </div>
             </div>
-            <p className="mt-5 text-xs leading-relaxed text-white/40">
+            <Link className="btn btn-accent mt-5" to={'/uzsl-clip?target=' + encodeURIComponent(selected.id)}>
+              Проверить этот жест
+            </Link>
+            <p className="mt-5 text-xs leading-relaxed text-white/60">
               Демонстрация точного движения жеста пока не добавлена.
               Не используй текстовое описание как инструкцию по выполнению
               жеста без проверенного видео.

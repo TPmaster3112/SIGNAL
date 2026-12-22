@@ -23,7 +23,9 @@ window.Holistic = class {
     const pose = Array.from({length:33}, (_,i) => ({x:.25+i/70, y:.5, z:0, visibility:1}));
     pose[11].x = .4;
     pose[12].x = window.testCollapsedShoulders ? .4 : .6;
-    this.notify({image, leftHandLandmarks:hand, rightHandLandmarks:hand, poseLandmarks:pose});
+    const face = window.testFace ? Array.from({length:468}, () => ({x:.51, y:.3, z:0})) : undefined;
+    this.notify({image, leftHandLandmarks:hand, rightHandLandmarks:window.testOneHand ? undefined : hand,
+      poseLandmarks:pose, faceLandmarks:face});
   }
 };
 """
@@ -220,6 +222,46 @@ def check(args):
             button("Без самопроверки").click()
             assert not selected.count() and len(connections) == 2 and not failures, failures
             print("Research timer, cancellation, local preselection, counters, file exclusion and cleanup passed.")
+        page.evaluate("window.testOneHand=true")
+        page.goto(args.url + "#/learn")
+        page.get_by_role("button", name=re.compile("Bahor")).first.click()
+        page.get_by_role("link", name="Проверить этот жест", exact=True).click()
+        lesson = page.get_by_role("combobox", name="Слово для самопроверки")
+        assert lesson.input_value() == "1"
+        before = len(requests)
+        button("Загрузить модель · 7,1 МБ").click()
+        button("Включить камеру").click()
+        page.get_by_text("Покажите лицо и руки в кадре.", exact=True).wait_for()
+        assert lesson.is_disabled() and button("Проверить по таймеру").is_disabled()
+        page.evaluate("window.testFace=true")
+        button("Проверить по таймеру").click()
+        page.get_by_role("timer").wait_for()
+        button("Отменить").click()
+        assert not page.locator("main ol li").count()
+        for i in range(2):
+            button("Включить камеру").click()
+            button("Проверить по таймеру").click()
+            if i:
+                button("Завершить").click()
+            choices = page.locator("main ol li")
+            choices.nth(2).wait_for()
+            assert choices.count() == 3 and lesson.is_enabled()
+            assert page.evaluate("testTracks.every(t => t.readyState === 'ended')")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            if not i:
+                initial = choices.all_inner_texts()
+                page.get_by_text(re.compile("^Bahor · ")).wait_for()
+                if args.report:
+                    page.screenshot(path=str(args.report / "clip-mobile.png"), full_page=True)
+                lesson.select_option("49")
+                assert not choices.count()
+            else:
+                assert initial == choices.all_inner_texts()  # Identical constant synthetic geometry.
+                button("Отклонить варианты").click()
+                assert not choices.count()
+        assert not failures and len(connections) == 2, failures
+        assert not any(method != 'GET' or url.endswith("sign_model.pth") for method, url in requests[before:])
+        print("One-hand clip, face prompt, cancellation, time sampling, target isolation and cleanup passed.")
         browser.close()
 
 

@@ -2,13 +2,17 @@ import { useEffect, useRef, useState } from 'react';
 import { cameraService } from '../services/camera';
 import { handTrackingService, type Landmark } from '../services/handTracking';
 import { personalFrame, validateTrainingSample } from '../services/recognition';
+import type { ClipFrame } from '../services/uzslClip';
 
-type Props = {
+type Props = { onActive: (active: boolean) => void } & ({
   hands: 1 | 2;
   testing: boolean;
-  onActive: (active: boolean) => void;
   onComplete: (frames: Landmark[][], duration: number) => Promise<void>;
-};
+} | {
+  hands: 'clip';
+  testing: true;
+  onComplete: (frames: ClipFrame[]) => Promise<void>;
+});
 
 type Capture = {
   start: number;
@@ -16,18 +20,20 @@ type Capture = {
   attempted: number;
   side?: string;
   frames: Landmark[][];
+  clip: ClipFrame[];
 };
 
 const preparation = 2000;
 const duration = 3000;
 
-export function PersonalRecorder({ hands, testing, onActive, onComplete }: Props) {
+export function TimedGestureRecorder({ hands, testing, onActive, onComplete }: Props) {
   const video = useRef<HTMLVideoElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const current = useRef<Capture | null>(null);
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [visible, setVisible] = useState<number | null>(null);
+  const [face, setFace] = useState(false);
   const [remaining, setRemaining] = useState<number | null>(null);
   const [count, setCount] = useState(0);
   const [error, setError] = useState('');
@@ -46,7 +52,7 @@ export function PersonalRecorder({ hands, testing, onActive, onComplete }: Props
     if (!capture) return;
     const elapsed = Math.min(duration, performance.now() - capture.start);
     const { frames, attempted } = capture;
-    if (frames.length < 8 || frames.length < attempted * .75 || !validateTrainingSample(frames).valid) {
+    if (hands !== 'clip' && (frames.length < 8 || frames.length < attempted * .75 || !validateTrainingSample(frames).valid)) {
       close('Недостаточно кадров. Покажите ' + (hands === 2 ? 'обе руки' : 'одну и ту же руку') +
         ' на протяжении всего жеста. Повторите попытку.');
       return;
@@ -57,10 +63,13 @@ export function PersonalRecorder({ hands, testing, onActive, onComplete }: Props
     setVisible(null);
     setBusy(true);
     try {
-      await onComplete(frames, elapsed / 1000);
-    } catch {
-      setError('Не удалось обработать пример. Проверьте свободное место в браузере.');
+      if (hands === 'clip') await onComplete(capture.clip);
+      else await onComplete(frames, elapsed / 1000);
+    } catch (cause) {
+      setError(hands === 'clip' && cause instanceof Error ? cause.message :
+        'Не удалось обработать пример. Проверьте свободное место в браузере.');
     } finally {
+      capture.clip.length = 0;
       setBusy(false);
       onActive(false);
     }
@@ -85,11 +94,18 @@ export function PersonalRecorder({ hands, testing, onActive, onComplete }: Props
       if (!result) return;
       if (canvas.current && video.current) handTrackingService.drawLandmarks(canvas.current, video.current);
       setVisible(result.hands.length);
+      if (hands === 'clip') setFace(!!(result.signVector?.[51] || result.signVector?.[52]));
       const capture = current.current;
       if (!capture || result.timestamp < capture.start || result.timestamp >= capture.start + duration ||
           result.timestamp - capture.last < 100) return;
       capture.last = result.timestamp;
       capture.attempted++;
+      if (hands === 'clip') {
+        if (!result.signVector) return stop('Нет координат кадра.');
+        capture.clip.push({timestampMs: Math.round(result.timestamp - capture.start), landmarks: result.signVector});
+        setCount(capture.clip.length);
+        return;
+      }
       if (result.hands.length !== hands) return;
       const frame = personalFrame(result.hands);
       if (!frame) return;
@@ -136,7 +152,9 @@ export function PersonalRecorder({ hands, testing, onActive, onComplete }: Props
     return () => clearInterval(timer);
   }, [capturing]);
 
-  const prompt = visible === null ? 'Запуск камеры…' : visible === hands ? 'Можно начинать'
+  const ready = hands === 'clip' ? face && !!visible : visible === hands;
+  const prompt = visible === null ? 'Запуск камеры…' : ready ? 'Можно начинать'
+    : hands === 'clip' ? 'Покажите лицо и руки в кадре.'
     : hands === 2 ? 'Покажите обе руки' : 'Оставьте в кадре одну руку';
   return <div className="space-y-3">
     <p className="text-sm text-white/70">
@@ -146,18 +164,18 @@ export function PersonalRecorder({ hands, testing, onActive, onComplete }: Props
     </p>
     {enabled ? <>
       <div className="relative camera-preview overflow-hidden">
-        <video ref={video} className="camera-video -scale-x-100" autoPlay playsInline muted aria-label="Камера личного словаря" />
+        <video ref={video} className="camera-video -scale-x-100" autoPlay playsInline muted aria-label="Предпросмотр жеста" />
         <canvas ref={canvas} className="landmark-canvas -scale-x-100" aria-hidden="true" />
         {remaining !== null && <strong role="timer" className="absolute left-3 top-3 rounded-xl bg-black/80 p-3">
           {remaining > 3 ? 'Старт через ' + (remaining - 3) : 'Показывайте · ' + remaining} с
         </strong>}
       </div>
-      <p className={visible === hands ? 'text-green-300' : 'text-amber-200'} role="status">
-        {capturing && visible === hands ? 'Кадров с жестом · ' + count : prompt}
+      <p className={ready ? 'text-green-300' : 'text-amber-200'} role="status">
+        {capturing && ready ? 'Кадров · ' + count : prompt}
       </p>
       <div className="flex flex-wrap gap-2">
-        {!capturing ? <button className="btn btn-accent" disabled={visible !== hands} onClick={() => {
-          current.current = { start: performance.now() + preparation, last: -Infinity, attempted: 0, frames: [] };
+        {!capturing ? <button className="btn btn-accent" disabled={!ready} onClick={() => {
+          current.current = { start: performance.now() + preparation, last: -Infinity, attempted: 0, frames: [], clip: [] };
           setRemaining((preparation + duration) / 1000);
           setCount(0);
         }}>{testing ? 'Проверить по таймеру' : 'Записать по таймеру'}</button>
