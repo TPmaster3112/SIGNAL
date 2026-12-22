@@ -229,3 +229,23 @@ def test_in_memory_review_must_also_validate_consent_and_duplicates():
             data["utterances"][0]["frames"] = data["utterances"][1]["frames"]
         with pytest.raises(ValueError, match=reason):
             authorize(data, baseline(), {}, 1729)
+
+
+def test_coverage_cli_accepts_incomplete_intake_and_excludes_identifiers(tmp_path, monkeypatch):
+    dataset = make_dataset()
+    dataset["utterances"] = dataset["utterances"][:1]
+    source = write(tmp_path / "source.json", dataset)
+    target = tmp_path / "coverage.json"
+    classes = write(tmp_path / "classes.json", baseline())
+    monkeypatch.setattr("sys.argv", ["validate", str(source), str(classes), "--coverage", str(target)])
+    validate_dataset.main()
+    report = load_json(target)
+    assert report["schema"] == "signal.uzsl.collection-coverage"
+    assert report["coverageOnly"] is True and report["splitErrors"]
+    assert report["classes"]["bahor"]["samplesMissing"] == 14
+    assert report["classes"]["bahor"]["participantsMissing"] == 2
+    assert report["classes"]["bahor"]["evaluationOnly"] is False
+    assert target.stat().st_mode & 0o777 == 0o600
+    assert all(key not in target.read_text() for key in ("signer-0", "session-a", "landmarks", "trainingEligible"))
+    with pytest.raises(ValueError, match="seed"):
+        coverage(dataset, baseline(), -1)

@@ -1,3 +1,4 @@
+import { UzslPilotReview } from '../components/UzslPilotReview';
 import { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { COMPLETE_VOCABULARY, UZSL_CATEGORIES } from '../data/uzslVocabulary';
@@ -87,11 +88,13 @@ export function UzSLCollectionTasksPage() {
           Bo‘sh yig‘ish <span className="text-green-400">topshiriqlari</span>
         </h1>
         <p className="max-w-3xl text-sm text-white/60">
-          Bu sahifa faqat rejalashtirish uchun bo‘sh topshiriq jadvallari (JSON/CSV) tayyorlaydi.
+          Bu sahifa UzSL mutaxassisi tekshiruvi va yig‘ish topshiriqlarini (JSON/CSV) tayyorlash uchun.
           Video yozib olinmaydi, biomedik ma’lumot saqlanmaydi va lingvistik tekshiruvsiz
           hech bir topshiriq yig‘ishga tayyor deb belgilanmaydi.
         </p>
       </header>
+
+      <UzslPilotReview />
 
       <div className="grid gap-4 rounded-2xl border border-white/10 bg-white/[0.03] p-5 md:grid-cols-5">
         <label className="space-y-1 text-xs text-white/60">

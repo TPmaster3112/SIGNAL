@@ -105,6 +105,7 @@ def _unique_samples(rows):
 
 
 def coverage(dataset, classes, seed):
+    _require(type(seed) is int and 0 <= seed < 2**32, "Invalid split seed")
     people = sorted({u["participantId"] for u in dataset["utterances"]})
     split = compute_participant_split(people, {**DEFAULT_SPLIT_POLICY, "seed": seed})
     counts = {row["id"]: Counter() for row in classes["classes"]}
@@ -113,10 +114,13 @@ def coverage(dataset, classes, seed):
             if segment["kind"] == "sign":
                 counts[segment["gloss"]][u["participantId"]] += 1
     rows = {}
-    for label, by_person in counts.items():
+    for entry in classes["classes"]:
+        label = entry["id"]
+        by_person = counts[label]
         by_split = {name: sum(by_person[p] for p in group)
                     for name, group in split["participantsBySplit"].items()}
         rows[label] = {
+            "evaluationOnly": entry.get("evaluationOnly", False),
             "samples": sum(by_person.values()), "participants": len(by_person),
             "samplesMissing": max(0, MIN_SAMPLES - sum(by_person.values())),
             "participantsMissing": max(0, 3 - len(by_person)),

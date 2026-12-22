@@ -1,0 +1,74 @@
+[
+  {
+    "id": "rahmat",
+    "gloss": "Rahmat",
+    "uzbek": "Раҳмат",
+    "evaluationOnly": false
+  },
+  {
+    "id": "ona",
+    "gloss": "Ona",
+    "uzbek": "Она",
+    "evaluationOnly": false
+  },
+  {
+    "id": "ota",
+    "gloss": "Ota",
+    "uzbek": "Ота",
+    "evaluationOnly": false
+  },
+  {
+    "id": "non",
+    "gloss": "Non",
+    "uzbek": "Нон",
+    "evaluationOnly": false
+  },
+  {
+    "id": "suv",
+    "gloss": "Suv",
+    "uzbek": "Сув",
+    "evaluationOnly": false
+  },
+  {
+    "id": "uy",
+    "gloss": "Uy",
+    "uzbek": "Уй",
+    "evaluationOnly": false
+  },
+  {
+    "id": "hojatxona",
+    "gloss": "Hojatxona",
+    "uzbek": "Ҳожатхона",
+    "evaluationOnly": false
+  },
+  {
+    "id": "shifokor",
+    "gloss": "Shifokor",
+    "uzbek": "Шифокор",
+    "evaluationOnly": false
+  },
+  {
+    "id": "dori",
+    "gloss": "Dori",
+    "uzbek": "Дори",
+    "evaluationOnly": false
+  },
+  {
+    "id": "tez_yordam",
+    "gloss": "Tez yordam",
+    "uzbek": "Тез ёрдам",
+    "evaluationOnly": false
+  },
+  {
+    "id": "bugun",
+    "gloss": "Bugun",
+    "uzbek": "Бугун",
+    "evaluationOnly": true
+  },
+  {
+    "id": "telefon",
+    "gloss": "Telefon",
+    "uzbek": "Телефон",
+    "evaluationOnly": true
+  }
+]

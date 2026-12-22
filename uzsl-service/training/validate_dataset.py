@@ -36,6 +36,9 @@ def main():
             print("Pending local review template only. No training authorized.")
             return
         if not args.authorization:
+            if args.coverage:
+                print("Aggregate coverage only. No training authorized.")
+                return
             errors = validate_inputs(dataset, classes)
             if errors:
                 parser.error("; ".join(errors[:8]))

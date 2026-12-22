@@ -300,6 +300,7 @@ export function ExpansionDashboardPage() {
           nomzodlarni ustuvorlashtirish, sifat nazorati va versiyalangan manifest
           tayyorlash boshqaruv paneli.
         </p>
+        <Link to="/collection-tasks" className="inline-block text-green-300 underline">Первый набор для проверки носителем UzSL →</Link>
       </header>
 
       {/* Top Metrics */}
