@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import Dexie, { Table } from 'dexie';
 import type { Landmark } from '../services/handTracking';
+import { allocateImportKeys, isValidBackupPayload, type BackupSign } from '../services/backup';
 import { PERSONAL_LANGUAGE_CODE } from '../data/signLanguages';
 
 // Types
@@ -62,6 +63,28 @@ export class SignDatabase extends Dexie {
 
 export const signalDB = new SignDatabase();
 const db = signalDB;
+
+// Read the actual keys in the write transaction, including changes made by another tab.
+// A colliding import must never overwrite an existing example or attach to a different sign.
+export async function importPersonalSigns(incoming: BackupSign[], prefix: string) {
+  if (!isValidBackupPayload({ signs: incoming })) throw new Error('Invalid sign library');
+  if (!incoming.length) return;
+  await db.transaction('rw', db.signs, db.samples, async () => {
+    const signs = allocateImportKeys(incoming, await db.signs.toCollection().primaryKeys(),
+      await db.samples.toCollection().primaryKeys(), prefix);
+    const rows: Sign[] = signs.map(({ id, label, meaning, category, languageCode, createdAt, updatedAt, samples }) =>
+      ({ id, label, meaning, category, languageCode, createdAt, updatedAt, samples: [], sampleCount: samples.length }));
+    const samples: SignSample[] = signs.flatMap(sign => sign.samples.map(
+      ({ id, signId, duration, timestamp, landmarks }) => ({
+        id, signId, duration, timestamp, landmarks: landmarks.map(frame => frame.map(point =>
+          Array.isArray(point) ? { x: point[0], y: point[1], z: point[2] } : { x: point.x, y: point.y, z: point.z }
+        )),
+      })
+    ));
+    await db.signs.bulkAdd(rows);
+    if (samples.length) await db.samples.bulkAdd(samples);
+  });
+}
 
 // Store
 export const useSignStore = create<SignStoreState>()(
@@ -167,6 +190,8 @@ export const useSignStore = create<SignStoreState>()(
         try {
           await db.transaction('rw', db.signs, db.samples, async () => {
             if (!(await db.signs.get(signId))) throw new Error('Sign not found');
+            const first = await db.samples.where('signId').equals(signId).first();
+            if (first && first.landmarks[0].length !== landmarks[0].length) throw new Error('Hand count changed');
             await db.samples.add(newSample);
             await db.signs.update(signId, {
               sampleCount: await db.samples.where('signId').equals(signId).count(),
@@ -194,6 +219,7 @@ export const useSignStore = create<SignStoreState>()(
         try {
           let count = 0;
           await db.transaction('rw', db.signs, db.samples, async () => {
+            if ((await db.samples.get(sampleId))?.signId !== signId) throw new Error('Sample not found');
             await db.samples.delete(sampleId);
             count = await db.samples.where('signId').equals(signId).count();
             await db.signs.update(signId, { sampleCount: count, updatedAt: Date.now() });

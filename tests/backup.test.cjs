@@ -77,3 +77,47 @@ test('paired-hand local backups preserve both hands but reject incomplete or mix
   backup.signs[0].samples.push({...sample, id:'pair', landmarks:sample.landmarks.map(points=>[...points,...points])});
   assert.equal(isValidBackupPayload(backup), false);
 });
+
+const community = {};
+const communityFile = path.join(__dirname, '..', 'src', 'services', 'communitySigns.ts');
+new Function('exports', 'require',ts.transpileModule(fs.readFileSync(communityFile, 'utf8'), {
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020},
+}).outputText)(community, name=>name==='./backup'?backupModule.exports:require(name));
+
+function pack(signs) {
+  return community.createCommunitySignPackage({name:'sample', languageCode:'personal', languageName:'Personal',
+    description:'demo',version:'1', tags:[],license:'NOASSERTION'}, signs);
+}
+
+test('rejects duplicate sign or sample IDs and mismatched community counts or parent links', () => {
+  const original = validBackup().signs[0];
+  assert.equal(isValidBackupPayload({signs:[original,original]}),false);
+  const other = structuredClone(original);
+  other.id = other.samples[0].signId = 'second';
+  assert.equal(isValidBackupPayload({signs:[original,other]}),false);
+  const pkg = pack([other]);
+  assert.equal(community.validateCommunitySignPackage(pkg), true);
+  pkg.metadata.sampleCount++;
+  assert.equal(community.validateCommunitySignPackage(pkg), false);
+  pkg.metadata.sampleCount--;
+  other.samples[0].landmarks[2].push({x:0,y:0,z:0});
+  assert.equal(community.validateCommunitySignPackage(pkg), false);
+  other.samples[0].landmarks[2].pop();
+  other.samples[0].signId = 'someone-else';
+  assert.equal(community.validateCommunitySignPackage(pkg), false);
+});
+
+test('colliding IDs keep all original records and relink imported samples without mutating input', () => {
+  const originals = validBackup().signs;
+  const pkg = pack(structuredClone(originals));
+  const before = structuredClone(pkg);
+  const merged = community.mergeCommunitySigns(originals,pkg);
+  const again = community.mergeCommunitySigns(merged,pkg);
+  assert.equal(again.length, 3);
+  assert.deepEqual(again[0], originals[0]);
+  assert.equal(new Set(again.map(sign=>sign.id)).size, 3);
+  assert.equal(new Set(again.map(sign=>sign.samples[0].id)).size, 3);
+  assert.ok(again.every(sign=>sign.samples[0].signId===sign.id));
+  assert.equal(isValidBackupPayload({signs:again}),true);
+  assert.deepEqual(pkg,before);
+});

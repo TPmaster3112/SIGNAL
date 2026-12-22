@@ -1,22 +1,17 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { cameraService } from '../services/camera';
 import type { CameraDevice } from '../services/camera';
-import { signalDB } from '../store/signStore';
+import { signalDB, importPersonalSigns } from '../store/signStore';
 import { getSpeechLanguageOptions, speechService } from '../services/speech';
 import { isValidBackupPayload } from '../services/backup';
 import { useSignStore } from '../store/signStore';
 import { showSuccess, showError, showInfo } from '../components/Toaster';
 import {
   createCommunitySignPackage,
-  exportCommunitySignsToJson,
-  importCommunitySignsFromJson,
-  mergeCommunitySigns,
   downloadCommunitySignPackage,
   createCommunitySignPackageFromFile,
-  validateCommunitySignPackage,
 } from '../services/communitySigns';
 import type { CommunitySignPackage, BackupSign, BackupPoint } from '../services/communitySigns';
-import type { Sign } from '../store/signStore';
 
 export function SettingsPage() {
   const { signs, loadSigns } = useSignStore();
@@ -28,11 +23,11 @@ export function SettingsPage() {
   const [reduceMotion, setReduceMotion] = useState(false);
   const [highContrast, setHighContrast] = useState(false);
   const [speechState, setSpeechState] = useState(speechService.getState());
-  const [communitySignsFile, setCommunitySignsFile] = useState<File | null>(null);
+  const selectedPackage = useRef<File | null>(null);
   const [communitySignsPreview, setCommunitySignsPreview] = useState<CommunitySignPackage | null>(
     null
   );
-  const [showCommunityImportConfirm, setShowCommunityImportConfirm] = useState(false);
+  const [importing, setImporting] = useState(false);
 
   type SavedSettings = {
     recognitionThreshold: number;
@@ -181,18 +176,10 @@ export function SettingsPage() {
     reader.onload = async (e) => {
       try {
         const data = JSON.parse(e.target?.result as string);
-        if (!isValidBackupPayload(data)) throw new Error('Invalid backup structure');
+        if (!isValidBackupPayload(data) || 'metadata' in data) throw new Error('Invalid backup structure');
 
         if (data.signs) {
-          const signRows = data.signs.map(({ samples, ...sign }: any) => ({
-            ...sign,
-            sampleCount: samples.length,
-          }));
-          const samples = data.signs.flatMap((sign: any) => sign.samples);
-          await signalDB.transaction('rw', signalDB.signs, signalDB.samples, async () => {
-            await signalDB.signs.bulkPut(signRows);
-            if (samples.length) await signalDB.samples.bulkPut(samples);
-          });
+          await importPersonalSigns(data.signs, 'backup_');
           await loadSigns();
         }
 
@@ -236,13 +223,15 @@ export function SettingsPage() {
   const handleCommunitySignsFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
+    selectedPackage.current = file;
+    setCommunitySignsPreview(null);
     if (file.size > 10 * 1024 * 1024) {
       showError('Fayl 10 MB dan katta');
       event.target.value = '';
       return;
     }
-    setCommunitySignsFile(file);
     createCommunitySignPackageFromFile(file).then((pkg) => {
+      if (selectedPackage.current !== file) return;
       if (pkg) {
         setCommunitySignsPreview(pkg);
         showInfo(
@@ -262,6 +251,7 @@ export function SettingsPage() {
       return;
     }
 
+    if (!window.confirm('Пакет содержит координаты кистей всех сохранённых жестов. Скачайте его только если вправе использовать эти записи. Лицензия на распространение не выдаётся.')) return;
     const packageName = prompt('Paket nomi (masalan: "Mening ASL Imolarim"):', 'Mening Imolarim');
     if (!packageName) return;
 
@@ -296,6 +286,7 @@ export function SettingsPage() {
       label: sign.label,
       meaning: sign.meaning,
       category: sign.category,
+      languageCode: sign.languageCode,
       createdAt: sign.createdAt,
       updatedAt: sign.updatedAt,
       sampleCount: sign.sampleCount,
@@ -316,8 +307,7 @@ export function SettingsPage() {
         description: `Foydalanuvchi yaratgan ${packageName} imolari to'plami`,
         version: '1.0.0',
         tags: ['personal', 'exported', languageCode],
-        license: 'CC BY 4.0',
-        licenseUrl: 'https://creativecommons.org/licenses/by/4.0/',
+        license: 'NOASSERTION',
       },
       backupSigns
     );
@@ -328,60 +318,26 @@ export function SettingsPage() {
 
   // Community signs: confirm import
   const handleConfirmCommunityImport = async () => {
-    if (!communitySignsPreview) return;
-    setShowCommunityImportConfirm(false);
-
+    if (!communitySignsPreview || importing) return;
+    setImporting(true);
     try {
-      const mergedSigns = mergeCommunitySigns(signs as BackupSign[], communitySignsPreview, {
-        overwrite: false,
-        prefix: 'community_',
-      });
-
-      function convertToLandmarks(
-        landmarks: BackupPoint[][]
-      ): { x: number; y: number; z: number; visibility?: number }[][] {
-        return landmarks.map((frame) =>
-          frame.map((point) => {
-            if (Array.isArray(point)) return { x: point[0], y: point[1], z: point[2] };
-            return { x: point.x, y: point.y, z: point.z };
-          })
-        );
-      }
-
-      const signRows: Sign[] = mergedSigns.map(({ samples, ...sign }) => ({
-        ...sign,
-        sampleCount: samples.length,
-        samples: samples.map((sample) => ({
-          ...sample,
-          landmarks: convertToLandmarks(sample.landmarks),
-        })),
-      }));
-      const flatSamples = mergedSigns.flatMap((sign) =>
-        sign.samples.map((sample) => ({
-          ...sample,
-          landmarks: convertToLandmarks(sample.landmarks),
-        }))
-      );
-
-      await signalDB.transaction('rw', signalDB.signs, signalDB.samples, async () => {
-        await signalDB.signs.bulkPut(signRows);
-        if (flatSamples.length) await signalDB.samples.bulkPut(flatSamples);
-      });
+      await importPersonalSigns(communitySignsPreview.signs, 'community_');
       await loadSigns();
 
       showSuccess(`${communitySignsPreview.metadata.signCount} ta imo qo'shildi`);
       setCommunitySignsPreview(null);
-      setCommunitySignsFile(null);
+      selectedPackage.current = null;
     } catch {
       showError("Imolarni qo'shishda xato yuz berdi");
+    } finally {
+      setImporting(false);
     }
   };
 
   // Community signs: cancel import
   const handleCancelCommunityImport = () => {
-    setShowCommunityImportConfirm(false);
     setCommunitySignsPreview(null);
-    setCommunitySignsFile(null);
+    selectedPackage.current = null;
     showInfo('Import bekor qilindi');
   };
 
@@ -870,7 +826,7 @@ export function SettingsPage() {
             <div className="card p-4 border-l-4 border-lime">
               <h4 className="font-display font-bold text-heading-sm mb-3">Import Data</h4>
               <p className="text-body-sm text-white/65 mb-4">
-                Restore from a previously exported JSON backup file.
+                При совпадении идентификаторов жесты и примеры добавятся как копии. Настройки и фразы из резервного файла заменят текущие.
               </p>
               <label className="btn btn-outline w-full cursor-pointer">
                 <svg
@@ -921,8 +877,7 @@ export function SettingsPage() {
                 Jamiyati Imolarini Eksport Qilish
               </h4>
               <p className="text-body-sm text-white/65 mb-4">
-                O'zingiz o'rgatgan imolarni jamiyati bilan baham ko'ring. JSON paket sifatida yuklab
-                oling.
+                Пакет JSON содержит все личные жесты и координаты кистей. Он сохраняется на устройстве без публикации и без выдачи лицензии.
               </p>
               <button
                 className="btn btn-primary w-full"
@@ -990,7 +945,7 @@ export function SettingsPage() {
                 <input
                   type="file"
                   accept=".json"
-                  onChange={handleCommunitySignsFileSelect}
+                  disabled={importing} onChange={handleCommunitySignsFileSelect}
                   className="sr-only"
                   aria-label="Import community signs file"
                 />
@@ -1011,14 +966,15 @@ export function SettingsPage() {
                     {communitySignsPreview.metadata.languageName}
                   </p>
                   <p className="text-micro text-white/45 mt-1">
-                    Litsenziya: {communitySignsPreview.metadata.license}
+                    Лицензия по данным файла · {communitySignsPreview.metadata.license === 'NOASSERTION' ? 'не указана' : communitySignsPreview.metadata.license}.
+                    Импортируйте только с разрешения. При совпадении идентификаторов будут созданы копии.
                   </p>
                 </div>
                 <div className="flex gap-2 shrink-0">
-                  <button className="btn btn-primary btn-sm" onClick={handleConfirmCommunityImport}>
+                  <button className="btn btn-primary btn-sm" disabled={importing} onClick={handleConfirmCommunityImport}>
                     Qo'shish
                   </button>
-                  <button className="btn btn-outline btn-sm" onClick={handleCancelCommunityImport}>
+                  <button className="btn btn-outline btn-sm" disabled={importing} onClick={handleCancelCommunityImport}>
                     Bekor Qilish
                   </button>
                 </div>

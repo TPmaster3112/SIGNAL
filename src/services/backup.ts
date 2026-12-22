@@ -14,6 +14,7 @@ export interface BackupSign {
   label: string;
   meaning: string;
   category: string;
+  languageCode?: string;
   createdAt: number;
   updatedAt: number;
   sampleCount?: number;
@@ -39,6 +40,7 @@ function isPoint(value: unknown): value is BackupPoint {
 
 export function isValidBackupPayload(value: unknown): value is SignalBackup {
   if (!isRecord(value)) return false;
+  if (value.signs === undefined && value.settings === undefined && value.quickPhrases === undefined) return false;
   if (value.signs !== undefined && !Array.isArray(value.signs)) return false;
   if (value.settings !== undefined && !isRecord(value.settings)) return false;
   if (
@@ -69,11 +71,18 @@ export function isValidBackupPayload(value: unknown): value is SignalBackup {
     }
   }
 
+  const signIds = new Set<string>();
+  const sampleIds = new Set<string>();
+  const acceptId = (ids: Set<string>, id: unknown) => {
+    if (typeof id !== 'string' || !id.trim() || ids.has(id)) return false;
+    ids.add(id);
+    return true;
+  };
   return (value.signs || []).every(
     (sign: any) =>
       isRecord(sign) &&
-      typeof sign.id === 'string' &&
-      sign.id.length > 0 &&
+      acceptId(signIds, sign.id) &&
+      (sign.languageCode === undefined || typeof sign.languageCode === 'string') &&
       typeof sign.label === 'string' &&
       sign.label.length <= 100 &&
       typeof sign.meaning === 'string' &&
@@ -85,8 +94,7 @@ export function isValidBackupPayload(value: unknown): value is SignalBackup {
       sign.samples.every(
         (sample: any) =>
           isRecord(sample) &&
-          typeof sample.id === 'string' &&
-          sample.id.length > 0 &&
+          acceptId(sampleIds, sample.id) &&
           sample.signId === sign.id &&
           Number.isFinite(sample.timestamp) &&
           Number.isFinite(sample.duration) &&
@@ -98,4 +106,29 @@ export function isValidBackupPayload(value: unknown): value is SignalBackup {
           )
       )
   );
+}
+
+/** Allocate fresh keys for conflicts without mutating a backup or the local library. */
+export function allocateImportKeys(incoming: BackupSign[], existingSigns: string[], existingSamples: string[],
+  prefix = 'copy_'): BackupSign[] {
+  const signs = new Set(existingSigns);
+  const samples = new Set(existingSamples);
+  function allocate(used: Set<string>, id: string) {
+    let candidate = id;
+    let suffix = 0;
+    while (used.has(candidate)) {
+      candidate = prefix + (suffix ? suffix + '_' : '') + id;
+      suffix++;
+    }
+    used.add(candidate);
+    return candidate;
+  }
+
+  return incoming.map(sign => {
+    const id = allocate(signs, sign.id);
+    return {
+      ...sign, id, sampleCount: sign.samples.length,
+      samples: sign.samples.map(sample => ({ ...sample, signId: id, id: allocate(samples, sample.id) })),
+    };
+  });
 }
