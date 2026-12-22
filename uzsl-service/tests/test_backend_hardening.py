@@ -59,6 +59,24 @@ class BackendHardeningTests(unittest.IsolatedAsyncioTestCase):
 
 
 class WebsocketBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_vocabulary_is_sent_once_per_socket_with_first_valid_ack(self):
+        packet = json.dumps({"hasBothHands": False, "landmarks": [0] * 1662})
+        labels = [*inference_api.DEFAULT_SIGNS, "test_only"]
+        with patch.object(inference_api, "active_signs", labels), patch.object(
+            inference_api, "active_model_version", "expanded"
+        ):
+            expected = {"language": "uzsl", "modelVersion": "expanded", "sequenceFrames": 32,
+                        "classes": 51, "classIds": labels}
+            health = await inference_api.health()
+            self.assertEqual({key: health[key] for key in expected}, expected)
+            for _ in range(2):
+                socket = FakeWebSocket(["null", packet, packet], lambda: False)
+                await inference_api.websocket_infer(socket)
+                self.assertIn("error", socket.replies[0])
+                self.assertEqual(socket.replies[1]["modelInfo"], expected)
+                self.assertEqual(socket.replies[1]["bufferSize"], 0)
+                self.assertNotIn("modelInfo", socket.replies[2])
+
     async def test_failed_handshake_releases_capacity(self):
         socket = FakeWebSocket([], lambda: False)
         with patch.object(socket, "accept", side_effect=OSError("lost peer")):

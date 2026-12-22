@@ -10,7 +10,7 @@ import { useSignStore } from '../store/signStore';
 import { recognizeGesture, LandmarkSequence, DEFAULT_CONFIG } from '../services/recognition';
 import { showSuccess, showError, showInfo } from '../components/Toaster';
 import { PERSONAL_LANGUAGE_CODE, SIGN_LANGUAGES } from '../data/signLanguages';
-import { UZSL_LABELS, type UzslPrediction } from '../services/uzslInference';
+import { uzslDisplayName, type UzslPrediction } from '../services/uzslInference';
 import { useUzslSession } from '../hooks/useUzslSession';
 import { UzslSessionControls } from '../components/UzslSessionControls';
 import {
@@ -93,9 +93,7 @@ export function TalkPage() {
   >([]);
 
   const { signs, loadSigns } = useSignStore();
-  const recognizedSentence = uzslGestureHistory.getSentence(
-    (prediction) => UZSL_LABELS[prediction] || prediction.replace(/_/g, ' ')
-  );
+  const recognizedSentence = uzslGestureHistory.getSentence(uzslDisplayName);
 
   useEffect(() => {
     void loadSigns();
@@ -617,7 +615,7 @@ export function TalkPage() {
                   {SIGN_LANGUAGES.map((language) => (
                     <option key={language.code} value={language.code}>
                       {language.abbreviation} — {language.name}
-                      {language.code === 'uzsl' ? ' · 50 ta tanish ishora' : ''}
+                      {language.code === 'uzsl' ? ` · ${session.classIds.length} ta tanish ishora` : ''}
                     </option>
                   ))}
                 </select>
@@ -942,12 +940,12 @@ export function TalkPage() {
             </p>
             <details className="mt-3">
               <summary className="cursor-pointer font-medium">
-                Taniladigan 50 ishorani ko‘rish
+                Taniladigan {session.classIds.length} ishorani ko‘rish
               </summary>
               <div className="flex flex-wrap gap-2 mt-3" aria-label="UzSL model lug‘ati">
-                {Object.values(UZSL_LABELS).map((label) => (
-                  <span className="badge" key={label}>
-                    {label}
+                {session.classIds.map((id) => (
+                  <span className="badge max-w-full break-all" key={id}>
+                    {uzslDisplayName(id)}
                   </span>
                 ))}
               </div>
@@ -1199,7 +1197,7 @@ export function TalkPage() {
                     {uzslAwaitingRelease
                       ? 'Yangi jumla uchun qo‘llarni qisqa tushirib, yangi ketma-ketlikni boshlang.'
                       : uzslCandidate
-                      ? `Nomzod: ${UZSL_LABELS[uzslCandidate.prediction] || uzslCandidate.prediction.replace(/_/g, ' ')} · ${Math.round(uzslCandidate.confidence * 100)}%`
+                      ? `Nomzod: ${uzslDisplayName(uzslCandidate.prediction)} · ${Math.round(uzslCandidate.confidence * 100)}%`
                       : 'Barqaror nomzod kutilmoqda…'}
                   </p>
                   <button
@@ -1258,7 +1256,7 @@ export function TalkPage() {
                     {gesture.ordinal}
                   </span>
                   <span className="min-w-0 flex-1 truncate font-medium text-white/90">
-                    {UZSL_LABELS[gesture.prediction] || gesture.prediction.replace(/_/g, ' ')}
+                    {uzslDisplayName(gesture.prediction)}
                   </span>
                   <span className="shrink-0 text-right font-mono text-micro text-white/50">
                     <span className="block">
@@ -1274,7 +1272,7 @@ export function TalkPage() {
                     type="button"
                     className="btn btn-outline btn-sm shrink-0"
                     onClick={() => removeRecognizedGesture(gesture.id)}
-                    aria-label={`${UZSL_LABELS[gesture.prediction] || gesture.prediction} so‘zini o‘chirish`}
+                    aria-label={`${uzslDisplayName(gesture.prediction)} so‘zini o‘chirish`}
                   >
                     O‘chirish
                   </button>

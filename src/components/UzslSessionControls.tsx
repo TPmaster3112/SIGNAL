@@ -7,7 +7,7 @@ export function UzslSessionControls({ session }: { session: ReturnType<typeof us
     <div className="card p-4 sm:p-5 space-y-3 min-w-0" aria-labelledby="uzsl-provider">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-display font-bold text-lg" id="uzsl-provider">
-          UzSL · 50 ta alohida ishora
+          UzSL · {session.classIds.length} ta alohida ishora
         </h3>
         <Link className="text-lime underline text-sm" to="/uzsl-research">
           Tajriba · 1 456 ta model yorlig‘i

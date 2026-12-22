@@ -27,19 +27,38 @@ export function inferenceEndpoint(configured?: string) {
 
 export const UZSL_SERVER = inferenceEndpoint(import.meta.env.VITE_UZSL_API_URL);
 
-function validResponse(value: UzslPrediction) {
+function modelClasses(value: unknown): readonly string[] {
+  if (!value || typeof value !== 'object') throw new Error('Missing model metadata');
+  const { language, modelVersion, sequenceFrames, classes, classIds } = value as Record<string, unknown>;
+  if (language !== 'uzsl' || sequenceFrames !== 32 || !Array.isArray(classIds) ||
+      classes !== classIds.length || classes < UZSL_BASELINE_IDS.length ||
+      modelVersion !== (classes === UZSL_BASELINE_IDS.length ? 'baseline-50' : 'expanded') ||
+      !UZSL_BASELINE_IDS.every((id, index) => id === classIds[index]) ||
+      !classIds.every(id => typeof id === 'string' && /^[a-z0-9_']{1,128}$/.test(id)) ||
+      new Set(classIds).size !== classes) {
+    throw new Error('Incompatible UzSL classes');
+  }
+  return Object.freeze(classIds);
+}
+
+function validResponse(value: UzslPrediction, classIds: readonly string[]) {
   const { prediction, confidence, handsVisible, bufferSize } = value;
   return Number.isInteger(bufferSize) && bufferSize >= 0 && bufferSize <= 32 &&
     (handsVisible === undefined || typeof handsVisible === 'boolean') &&
     ((prediction === null && confidence === null) ||
-      (typeof prediction === 'string' && /^[a-z0-9_']{1,128}$/.test(prediction) &&
+      (typeof prediction === 'string' && classIds.includes(prediction) &&
+       bufferSize === 32 && handsVisible !== false &&
        typeof confidence === 'number' && Number.isFinite(confidence) && confidence >= 0 && confidence <= 1));
 }
 
+type SessionListener = (state: UzslModelState, detail: string, classIds: readonly string[]) => void;
+
 class UzslInferenceService {
+  private classIds = UZSL_BASELINE_IDS;
+  private receivedResponse = false;
   private socket: WebSocket | null = null;
   private state: UzslModelState = 'disconnected';
-  private listeners = new Set<(state: UzslModelState, detail?: string) => void>();
+  private listeners = new Set<SessionListener>();
   private predictionListeners = new Set<(prediction: UzslPrediction) => void>();
   private lastFrameSentAt = 0;
   private detail = '';
@@ -49,9 +68,9 @@ class UzslInferenceService {
   private baseUrl = '';
   private remoteAllowed = false;
 
-  subscribe(listener: (state: UzslModelState, detail?: string) => void) {
+  subscribe(listener: SessionListener) {
     this.listeners.add(listener);
-    listener(this.state, this.detail);
+    listener(this.state, this.detail, this.classIds);
     return () => this.listeners.delete(listener);
   }
 
@@ -63,7 +82,11 @@ class UzslInferenceService {
   private setState(state: UzslModelState, detail = '') {
     this.state = state;
     this.detail = detail;
-    this.listeners.forEach((listener) => listener(state, detail));
+    if (state !== 'ready') {
+      this.classIds = UZSL_BASELINE_IDS;
+      this.receivedResponse = false;
+    }
+    this.listeners.forEach((listener) => listener(state, detail, this.classIds));
   }
 
   private clearReconnectTimer() {
@@ -98,7 +121,18 @@ class UzslInferenceService {
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
-      return data.ready === true;
+      if (data?.ready !== true) return false;
+      if (!this.receivedResponse) return true;
+      // Legacy health reports only identify the built-in 50-class model.
+      if (data.classIds === undefined) {
+        return this.classIds.length === UZSL_BASELINE_IDS.length &&
+          (data.classes === undefined || data.classes === UZSL_BASELINE_IDS.length) &&
+          (data.sequenceFrames === undefined || data.sequenceFrames === 32) &&
+          (data.modelVersion === undefined || data.modelVersion === 'baseline-50') &&
+          (data.language === undefined || data.language === 'uzsl');
+      }
+      const ids = modelClasses(data);
+      return ids.length === this.classIds.length && ids.every((id, i) => id === this.classIds[i]);
     } catch {
       return false;
     }
@@ -169,15 +203,24 @@ class UzslInferenceService {
       this.startHealthCheck();
     };
     socket.onmessage = (event) => {
-      if (this.socket !== socket) return;
+      if (this.socket !== socket || this.state !== 'ready') return;
       try {
-        const message = JSON.parse(event.data) as UzslPrediction;
+        if (typeof event.data !== 'string' || event.data.length > 512_000) throw new Error('Invalid response size');
+        const message = JSON.parse(event.data) as UzslPrediction & {modelInfo?: unknown};
         if (typeof message?.error === 'string' && message.error) {
           this.setState('error', message.error);
           socket.close(4011, 'Inference server error');
           return;
         }
-        if (!validResponse(message)) throw new Error('Invalid model response');
+        if (message.modelInfo !== undefined) {
+          if (this.receivedResponse || message.prediction !== null || message.bufferSize > 1) {
+            throw new Error('Unexpected model change');
+          }
+          this.classIds = modelClasses(message.modelInfo);
+        }
+        if (!validResponse(message, this.classIds)) throw new Error('Invalid model response');
+        this.receivedResponse = true;
+        if (message.modelInfo !== undefined) this.setState('ready', this.detail);
         this.predictionListeners.forEach((listener) => listener(message));
       } catch {
         this.setState('error', 'Serverdan o‘qib bo‘lmaydigan javob keldi');
@@ -245,8 +288,6 @@ class UzslInferenceService {
   }
 }
 
-export const uzslInferenceService = new UzslInferenceService();
-
 export const UZSL_LABELS: Record<string, string> = {
   assalomu_alaykum: 'Assalomu alaykum',
   bahor: 'Bahor',
@@ -299,3 +340,13 @@ export const UZSL_LABELS: Record<string, string> = {
   yopish: 'Yopish',
   yordam_berish: 'Yordam berish',
 };
+
+export const UZSL_BASELINE_IDS = Object.freeze(Object.keys(UZSL_LABELS));
+
+export function uzslDisplayName(id: string): string {
+  if (Object.prototype.hasOwnProperty.call(UZSL_LABELS, id)) return UZSL_LABELS[id];
+  const words = id.replace(/_/g, ' ').replace(/'/g, '‘');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export const uzslInferenceService = new UzslInferenceService();

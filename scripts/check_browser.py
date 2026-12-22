@@ -10,6 +10,9 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+ROOT = Path(__file__).resolve().parents[1]
+BASE_IDS = json.loads((ROOT / "src/data/uzslBaseline.json").read_text())["labels"]
+
 # Deterministic placeholders test data transport only. No gesture, identity or accuracy evidence.
 TRACKER = """
 window.Holistic = class {
@@ -54,11 +57,21 @@ def check(args):
 
         def model(ws):
             connections.append(ws.url)
+            count = 0
 
             def frame(packet):
+                nonlocal count
+                count += 1
                 packets.append(json.loads(packet))
-                ws.send(json.dumps({"handsVisible": True, "bufferSize": min(len(packets), 32),
-                                    "prediction": None, "confidence": None}))
+                message = {"handsVisible": True, "bufferSize": min(count, 32),
+                           "prediction": None, "confidence": None}
+                # First session exercises the new protocol, second exercises legacy baseline.
+                if len(connections) == 1 and count == 1:
+                    message["modelInfo"] = {
+                        "language": "uzsl", "sequenceFrames": 32, "classes": 51,
+                        "modelVersion": "expanded", "classIds": BASE_IDS + ["test_only"],
+                    }
+                ws.send(json.dumps(message))
 
             ws.on_message(frame)
 
@@ -82,7 +95,12 @@ def check(args):
         page.get_by_text("UzSL serveri tayyor", exact=True).wait_for()
         page.wait_for_function("testTracks.length >= 2 && testTracks.some(t => t.readyState === 'live')")
         page.wait_for_function("document.body.innerText.includes('2 ta qo‘l')")
+        page.get_by_text("UzSL · 51 ta alohida ishora", exact=True).wait_for()
+        page.get_by_text("Taniladigan 51 ishorani ko‘rish", exact=True).click()
+        page.get_by_text("Test only", exact=True).wait_for()
         button("Uzatishni to‘xtatish").click()
+        page.get_by_text("UzSL · 50 ta alohida ishora", exact=True).wait_for()
+        assert not page.get_by_text("Test only", exact=True).count()
         page.wait_for_function("testTracks.every(t => t.readyState === 'ended')")
         sent = len(packets)
         assert len(connections) == 1 and connections[0].startswith('wss://') and sent > 0

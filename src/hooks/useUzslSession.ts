@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { loadBrowserBaseline } from '../services/uzslBrowserModel';
-import { uzslInferenceService, type UzslModelState, type UzslPrediction } from '../services/uzslInference';
+import { UZSL_BASELINE_IDS, uzslInferenceService, type UzslModelState, type UzslPrediction } from '../services/uzslInference';
 
 type Choice = { mode: 'browser'; file?: File } | { mode: 'server' };
 type BrowserModel = Awaited<ReturnType<typeof loadBrowserBaseline>>;
@@ -10,6 +10,7 @@ export function useUzslSession(onPrediction: (prediction: UzslPrediction) => voi
   const [choice, select] = useState<Choice | null>(null);
   const [state, setState] = useState<UzslModelState>('disconnected');
   const [detail, setDetail] = useState('');
+  const [serverClasses, setServerClasses] = useState(UZSL_BASELINE_IDS);
   const browser = useRef<BrowserModel>();
   const controller = useRef<AbortController>();
   const stop = useCallback(() => {
@@ -41,9 +42,10 @@ export function useUzslSession(onPrediction: (prediction: UzslPrediction) => voi
     };
     let unsubscribe: (() => void) | undefined;
     if (choice.mode === 'server') {
-      const removeState = uzslInferenceService.subscribe((status, message) => {
+      const removeState = uzslInferenceService.subscribe((status, message, classes) => {
         if (task.signal.aborted) return;
         setState(status);
+        setServerClasses(classes);
         setDetail(message ?? '');
       });
       const removePrediction = uzslInferenceService.onPrediction(observe);
@@ -78,5 +80,6 @@ export function useUzslSession(onPrediction: (prediction: UzslPrediction) => voi
     else uzslInferenceService.sendFrame(vector, bothHands);
   }, [choice, state]);
 
-  return { mode: choice?.mode, state, detail, select, stop, sendFrame };
+  const classIds = choice?.mode === 'server' ? serverClasses : UZSL_BASELINE_IDS;
+  return { mode: choice?.mode, state, detail, classIds, select, stop, sendFrame };
 }

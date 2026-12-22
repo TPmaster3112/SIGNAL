@@ -137,14 +137,22 @@ app.add_middleware(
 )
 
 
+def model_info():
+    # Only public output IDs. No release evidence, private file paths or participant codes.
+    return {
+        'language': 'uzsl',
+        'classes': len(active_signs),
+        'classIds': list(active_signs),
+        'modelVersion': active_model_version,
+        'sequenceFrames': BUFFER_SIZE,
+    }
+
+
 @app.get('/api/health')
 async def health():
     return {
+        **model_info(),
         'ready': model is not None and preprocess is not None,
-        'language': 'uzsl',
-        'classes': len(active_signs),
-        'modelVersion': active_model_version,
-        'sequenceFrames': BUFFER_SIZE,
         'compute': str(device),
         'cameraFramesLeaveBrowser': False,
         'receivesLandmarks': True,
@@ -212,6 +220,7 @@ async def websocket_infer(socket: WebSocket):
 
 async def _stream_inference(socket: WebSocket):
     frames = deque(maxlen=BUFFER_SIZE)
+    announce_model = True
     absent_frames = 0
     hands_visible = False
     sequence_generation = 0
@@ -333,13 +342,19 @@ async def _stream_inference(socket: WebSocket):
                     frames.clear()
                     sequence_generation += 1
 
-            await send_json({
+            acknowledgement = {
                 'handsVisible': hands_visible,
                 'bufferSize': len(frames),
                 'bufferFull': len(frames) == BUFFER_SIZE,
                 'prediction': None,
                 'confidence': None,
-            })
+            }
+            # Preserve one ACK per frame even for older clients. Bind the vocabulary
+            # to this socket rather than inferring it from a separate HTTP worker.
+            if announce_model:
+                acknowledgement['modelInfo'] = model_info()
+                announce_model = False
+            await send_json(acknowledgement)
     except WebSocketDisconnect:
         return
     except KeyError:

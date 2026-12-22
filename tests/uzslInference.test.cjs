@@ -190,3 +190,89 @@ test('invalid server content is discarded using browser-valid close codes', () =
     assert.ok(sockets[0].closeCode >= 3000 && sockets[0].closeCode < 5000);
   }
 });
+
+const baseIds = require('../src/data/uzslBaseline.json').labels;
+const expandedIds = [...baseIds, 'test_only'];
+const modelInfo = {
+  language: 'uzsl', modelVersion: 'expanded', classes: expandedIds.length,
+  classIds: expandedIds, sequenceFrames: 32,
+};
+const acknowledgement = { prediction: null, confidence: null, bufferSize: 1, handsVisible: true };
+const result = {prediction: 'test_only', confidence: .6, bufferSize: 32, handsVisible: true};
+
+test('legacy server is limited to the original ordered outputs and full windows', () => {
+  for (const bad of [result, {...result, prediction:'constructor'},
+      {...result, prediction:'bahor',bufferSize:7}, {...result, prediction:'bahor', handsVisible:false}]) {
+    const { uzslInferenceService: service, sockets } = loadInferenceService();
+    const received = [];
+    service.onPrediction(message => received.push(message.prediction));
+    service.connect();
+    sockets[0].open();
+    sockets[0].deliver({...result, prediction:'bahor'});
+    sockets[0].deliver(bad);
+    assert.deepEqual(received, ['bahor']);
+    assert.equal(sockets[0].closeCode, 4002);
+  }
+});
+
+test('first ACK binds the active server vocabulary to this socket and reconnect restores baseline', () => {
+  const { uzslInferenceService: service, sockets, timers, UZSL_BASELINE_IDS, uzslDisplayName } = loadInferenceService();
+  assert.deepEqual(UZSL_BASELINE_IDS, baseIds);
+  const received = [];
+  let active;
+  service.subscribe((state, detail, classes) => { active = classes; });
+  service.onPrediction(message => received.push(message.prediction));
+  service.connect();
+  sockets[0].open();
+  sockets[0].deliver({...acknowledgement, modelInfo});
+  assert.deepEqual(active, expandedIds);
+  assert.ok(Object.isFrozen(active));
+  sockets[0].deliver(result);
+  assert.deepEqual(received, [null, 'test_only']);
+  assert.equal(uzslDisplayName('test_only'), 'Test only');
+  assert.equal(uzslDisplayName('constructor'), 'Constructor');
+  assert.equal(uzslDisplayName("bo'sh"), 'Bo‘sh');
+  sockets[0].drop();
+  assert.deepEqual(active, baseIds);
+  [...timers.values()][0].callback();
+  sockets[1].open();
+  sockets[0].deliver({...acknowledgement, modelInfo});
+  sockets[1].deliver(result);
+  assert.deepEqual(received, [null, 'test_only']);
+  assert.equal(sockets[1].closeCode, 4002);
+});
+
+test('reject invalid model contracts, prefix changes and in-session vocabulary switches', () => {
+  for (const info of [null, {}, {...modelInfo, language:'asl'}, {...modelInfo, sequenceFrames:60},
+      {...modelInfo, classes: 50}, {...modelInfo, modelVersion:'baseline-50'},
+      {...modelInfo, classIds:[...baseIds].reverse().concat('test_only')},
+      {...modelInfo, classIds:[...baseIds, 'bahor']}, {...modelInfo, classIds:[...baseIds, 'bad id']},
+      {...modelInfo, classIds:[...baseIds, 1]}]) {
+    const { uzslInferenceService: service, sockets } = loadInferenceService();
+    service.connect();
+    sockets[0].open();
+    sockets[0].deliver({...acknowledgement, modelInfo:info});
+    assert.equal(sockets[0].closeCode, 4002);
+  }
+  const { uzslInferenceService: service, sockets } = loadInferenceService();
+  service.connect();
+  sockets[0].open();
+  sockets[0].deliver(acknowledgement);
+  sockets[0].deliver({...acknowledgement, modelInfo});
+  assert.equal(sockets[0].closeCode, 4002);
+});
+
+test('health response never switches the vocabulary of a running socket', async () => {
+  let served = {...modelInfo, ready:true};
+  const { uzslInferenceService: service, sockets, intervals } = loadInferenceService(async () =>
+    ({ok:true, json:async () => served}));
+  service.connect();
+  sockets[0].open();
+  sockets[0].deliver({...acknowledgement, modelInfo});
+  const check = [...intervals.values()][0].callback;
+  await check();
+  assert.equal(sockets[0].readyState, 1);
+  served = {...served, classIds:[...baseIds,'different']};
+  await check();
+  assert.equal(sockets[0].readyState, 3);
+});
