@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import spec from '../data/uzslResearch.json';
+import { readAndValidateJsonFile } from '../services/uzslJsonIo';
 import { cameraService } from '../services/camera';
 import { handTrackingService } from '../services/handTracking';
 import { loadResearchModel } from '../services/research/classifier';
@@ -19,8 +20,10 @@ export default function UzSLResearchPage() {
   const lastTime = useRef(-Infinity);
   const video = useRef<HTMLVideoElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const [phase, setPhase] = useState<'idle' | 'loading' | 'ready' | 'recording' | 'running'>('idle');
+  const [phase, setPhase] = useState<'idle' | 'loading' | 'ready' | 'preparing' | 'recording' | 'running'>('idle');
   const [camera, setCamera] = useState(false);
+  const [timed, setTimed] = useState(false);
+  const [seconds, setSeconds] = useState(3);
   const [tracking, setTracking] = useState(false);
   const [hands, setHands] = useState(0);
   const [count, setCount] = useState(0);
@@ -44,12 +47,14 @@ export default function UzSLResearchPage() {
       if (!active) return;
       setError(reason);
       setCamera(false);
-      setPhase((p) => p === 'recording' ? 'ready' : p);
+      capture.current = null;
+      setTimed(false);
+      setPhase((p) => p === 'recording' || p === 'preparing' ? 'ready' : p);
     };
     const unsubscribe = handTrackingService.subscribe((state) => {
       if (state.state === 'error') return stop('Не удалось запустить MediaPipe. Проверьте соединение.');
       const frame = state.result;
-      if (!frame || !active) return;
+      if (!frame || !active || document.hidden) return;
       setTracking(true);
       setHands(frame.hands.length);
       if (canvas.current && video.current) handTrackingService.drawLandmarks(canvas.current, video.current);
@@ -59,6 +64,7 @@ export default function UzSLResearchPage() {
         buffer.push(normalizeFrame(frame.signVector));
         lastTime.current = frame.timestamp;
         setCount(buffer.length);
+        if (buffer.length === 300) void recognize(buffer);
       } catch (cause) {
         stop(message(cause));
       }
@@ -91,6 +97,23 @@ export default function UzSLResearchPage() {
       setHands(0);
     };
   }, [camera]);
+
+  // A signer can move both hands away from the controls before capture begins.
+  // This is a fixed window for a single gesture, never automatic segmentation.
+  useEffect(() => {
+    if (!camera || !timed || (phase !== 'preparing' && phase !== 'recording')) return;
+    const until = performance.now() + 3000;
+    setSeconds(3);
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      const remaining = Math.ceil((until - performance.now()) / 1000);
+      if (remaining > 0) { setSeconds(remaining); return; }
+      clearInterval(timer);
+      if (phase === 'preparing') start();
+      else if (capture.current) void recognize(capture.current);
+    }, 100);
+    return () => clearInterval(timer);
+  }, [phase, camera, timed]);
 
   async function load(file?: File) {
     if (phase !== 'idle') return;
@@ -126,6 +149,7 @@ export default function UzSLResearchPage() {
 
   async function recognize(sequence: Float32Array[]) {
     capture.current = null;
+    setTimed(false);
     setCamera(false);
     clear();
     setPhase('running');
@@ -144,10 +168,11 @@ export default function UzSLResearchPage() {
     clear();
     setPhase('running');
     try {
-      if (file.size > 24 * 1024 * 1024) throw new Error('Файл больше 24 МБ.');
-      const dataset: UzslLandmarkDataset = JSON.parse(await file.text());
-      const problems = validateUzslLandmarkDataset(dataset);
-      if (problems.length) throw new Error(problems[0]);
+      const result = await readAndValidateJsonFile<UzslLandmarkDataset>(
+        file, validateUzslLandmarkDataset, 24 * 1024 * 1024
+      );
+      if (!result.ok || !result.data) throw new Error(result.errors[0]);
+      const dataset = result.data;
       const signs = dataset.utterances.flatMap((u) => u.segments.filter((s) => s.kind === 'sign')
         .map((s) => u.frames.slice(s.startFrame, s.endFrame)));
       if (signs.length !== 1) throw new Error('Выберите экспорт с одним размеченным жестом.');
@@ -170,7 +195,7 @@ export default function UzSLResearchPage() {
         <section className="space-y-4 rounded-3xl border border-white/15 bg-black/80 p-5">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-lg font-semibold">Локальное распознавание</h2>
-            <span className="text-sm text-green-300" role="status">{phase === 'loading' ? 'Загрузка…' : phase === 'idle' ? 'Отключено' : phase === 'running' ? 'Анализ…' : phase === 'recording' ? 'Запись' : 'Готово'}</span>
+            <span className="text-sm text-green-300" role="status">{phase === 'loading' ? 'Загрузка…' : phase === 'idle' ? 'Отключено' : phase === 'running' ? 'Анализ…' : phase === 'preparing' ? 'Приготовьтесь' : phase === 'recording' ? 'Запись' : 'Готово'}</span>
           </div>
           {phase === 'idle' || phase === 'loading' ? (
             <>
@@ -187,19 +212,29 @@ export default function UzSLResearchPage() {
           ) : (
             <>
               {camera && <>
-                <div className="camera-preview">
+                <div className="relative camera-preview">
                   <video className="camera-video -scale-x-100" ref={video} muted autoPlay playsInline aria-label="Предпросмотр жеста" />
                   <canvas ref={canvas} className="landmark-canvas -scale-x-100" />
+                  {timed && <strong role="timer" className="absolute left-3 top-3 rounded-xl bg-black/80 px-4 py-2 text-xl text-white">
+                    {phase === 'preparing' ? 'Старт через ' : 'Показывайте · '}{seconds} с
+                  </strong>}
                 </div>
                 <p className="text-sm text-white/75">{tracking ? 'Видно рук: ' + hands : 'Запуск камеры и MediaPipe…'}{phase === 'recording' && ' · Кадры: ' + count + '/300'}</p>
               </>}
-              <p className="text-sm text-white/70">Держите руки и плечи в кадре. Нажмите «Начать», покажите один жест и нажмите «Завершить». Камера выключится автоматически. Отслеживание использует MediaPipe с jsDelivr.</p>
+              <p className="text-sm text-white/70">Держите руки и плечи в кадре. Таймер даст 3 секунды на подготовку и 3 секунды на один жест. Вручную нажмите «Начать» и «Завершить». После записи камера выключится. Для отслеживания загружается MediaPipe с jsDelivr.</p>
               {!camera ? <button className="btn btn-accent w-full" disabled={busy} onClick={() => { clear(); setCamera(true); }}>Включить камеру</button> :
                 <div className="flex flex-wrap gap-3">
                   {phase === 'recording' ?
                     <button className="btn btn-accent" disabled={count < 8} onClick={() => void recognize(capture.current ?? [])}>Завершить</button> :
-                    <button className="btn btn-accent" disabled={!tracking || hands === 0} onClick={start}>Начать</button>}
-                  <button className="btn btn-outline" onClick={() => { setCamera(false); setPhase('ready'); }}>Выключить камеру</button>
+                    phase === 'ready' && <>
+                      <button className="btn btn-accent" disabled={!tracking} onClick={() => {
+                        clear(); setSeconds(3); setTimed(true); setPhase('preparing');
+                      }}>По таймеру</button>
+                      <button className="btn btn-outline" disabled={!tracking || hands === 0} onClick={start}>Начать</button>
+                    </>}
+                  <button className="btn btn-outline" onClick={() => {
+                    capture.current = null; setTimed(false); setCamera(false); setPhase('ready');
+                  }}>Выключить камеру</button>
                 </div>}
               {!camera && <label className="block text-sm text-white/70">Или откройте локальный JSON с одним жестом из SIGNAL с разрешения участника
                 <input type="file" accept=".json" className="mt-2 block w-full" disabled={busy} onChange={(event) => {

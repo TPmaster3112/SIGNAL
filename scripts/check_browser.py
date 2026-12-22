@@ -8,7 +8,7 @@ import re
 import shutil
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright, expect
+from playwright.sync_api import sync_playwright
 
 # Deterministic placeholders test data transport only. No gesture, identity or accuracy evidence.
 TRACKER = """
@@ -45,6 +45,9 @@ def check(args):
         page.add_init_script(MEDIA)
         page.route("**/holistic.js", lambda route: route.fulfill(content_type="application/javascript", body=TRACKER))
         page.route("**/api/health", lambda route: route.fulfill(json={"ready": True}))
+        if args.research:
+            page.route("**/sign_model.pth", lambda route: route.fulfill(
+                path=args.research, headers={"Access-Control-Allow-Origin": "*"}))
         if args.weights:
             page.route("**/best_model.pth", lambda route: route.fulfill(
                 path=args.weights, headers={"Access-Control-Allow-Origin": "*"}))
@@ -107,6 +110,25 @@ def check(args):
         button("Загрузить модель").wait_for()
         assert len(connections) == 2 and not failures, failures
         print("Mobile controls, failure isolation, language switch and lazy research route passed.")
+        if args.research:
+            button("Загрузить модель").click()
+            button("Включить камеру").click()
+            button("По таймеру").click()
+            page.get_by_role("timer").wait_for()
+            button("Выключить камеру").click()
+            assert not page.locator("video").count()
+            page.wait_for_function("testTracks.every(t => t.readyState === 'ended')")
+            button("Включить камеру").click()
+            button("По таймеру").click()
+            page.get_by_text("Показывайте ·", exact=False).wait_for()
+            page.locator("main button[aria-pressed]").first.wait_for()
+            assert page.locator("main button[aria-pressed]").count() == 3
+            assert not page.locator("video").count() and len(connections) == 2
+            assert page.evaluate("testTracks.every(t => t.readyState === 'ended')")
+            button("Ничего не подходит").click()
+            page.get_by_text("Варианты отклонены.", exact=True).wait_for()
+            assert not failures, failures
+            print("Timed research capture, cancellation, top three, manual rejection and camera cleanup passed.")
         browser.close()
 
 
@@ -114,5 +136,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:4173/SIGNAL/")
     parser.add_argument("--weights", type=Path)
+    parser.add_argument("--research", type=Path, help="Verified research sign_model.pth path")
     parser.add_argument("--report", type=Path)
     check(parser.parse_args())
