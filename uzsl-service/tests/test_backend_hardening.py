@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -11,6 +12,12 @@ from tests.test_websocket_inference import FakeWebSocket  # noqa: E402
 
 
 class BackendHardeningTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_a_valid_public_render_revision_is_exposed(self):
+        for value in ("", "arbitrary-env-text", "a" * 40, "a" * 40 + "\n"):
+            with patch.dict(os.environ, {"RENDER_GIT_COMMIT": value}):
+                response = await inference_api.health()
+            self.assertEqual(response.get("sourceRevision"), value if value == "a" * 40 else None)
+
     async def test_ready_endpoint_returns_503_when_model_unloaded(self):
         with patch.object(inference_api, "model", None), patch.object(
             inference_api, "preprocess", None

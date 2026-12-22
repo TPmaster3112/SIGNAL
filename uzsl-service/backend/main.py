@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import tempfile
 import time
 import urllib.request
@@ -150,8 +151,10 @@ def model_info():
 
 @app.get('/api/health')
 async def health():
+    revision = os.getenv("RENDER_GIT_COMMIT", "")
     return {
         **model_info(),
+        **({"sourceRevision": revision} if re.fullmatch(r"[a-f0-9]{40}", revision) else {}),
         'ready': model is not None and preprocess is not None,
         'compute': str(device),
         'cameraFramesLeaveBrowser': False,

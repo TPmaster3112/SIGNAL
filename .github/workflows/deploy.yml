@@ -17,6 +17,10 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      index_sha256: ${{ steps.digest.outputs.index_sha256 }}
     steps:
       - uses: actions/checkout@v4
 
@@ -44,6 +48,9 @@ jobs:
         env:
           VITE_UZSL_API_URL: https://signal-ls4s.onrender.com
 
+      - id: digest
+        name: Record built index digest
+        run: echo "index_sha256=$(sha256sum dist/index.html | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
@@ -59,3 +66,38 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v4
 
+  verify:
+    needs: [build, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/check_deployment.py
+            /src/data/uzslBaseline.json
+            /src/data/uzslResearch.json
+      - name: Verify deployed Pages index and both inference graphs
+        run: python3 scripts/check_deployment.py pages
+        env:
+          INDEX_SHA256: ${{ needs.build.outputs.index_sha256 }}
+      - name: Check separate Render service
+        if: ${{ !cancelled() }}
+        id: render
+        continue-on-error: true
+        run: python3 scripts/check_deployment.py render
+      - name: Render health ${{ steps.render.outputs.health }} and readiness ${{ steps.render.outputs.ready }}
+        if: ${{ !cancelled() }}
+        env:
+          RENDER_STATUS: ${{ steps.render.outcome }}
+          HEALTH: ${{ steps.render.outputs.health }}
+          READY: ${{ steps.render.outputs.ready }}
+        run: |
+          echo "Render health $HEALTH, readiness $READY" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RENDER_STATUS" != "success" ]; then
+            echo "::warning::Render readiness or commit not verified. Pages is deployed independently."
+          fi
