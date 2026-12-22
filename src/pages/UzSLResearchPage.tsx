@@ -48,6 +48,7 @@ export default function UzSLResearchPage() {
     let active = true;
     const stop = (reason: string) => {
       if (!active) return;
+      active = false;
       setError(reason);
       setCamera(false);
       capture.current = null;
@@ -77,9 +78,9 @@ export default function UzSLResearchPage() {
         stop(message(cause));
       }
     });
-    const visibility = () => {
-      if (document.hidden) stop('Камера выключена при уходе со страницы.');
-    };
+    const hide = () => stop('Камера выключена при уходе со страницы.');
+    const visibility = () => { if (document.hidden) hide(); };
+    window.addEventListener('pagehide', hide);
     document.addEventListener('visibilitychange', visibility);
     void (async () => {
       const stream = await cameraService.start();
@@ -97,6 +98,7 @@ export default function UzSLResearchPage() {
     return () => {
       active = false;
       document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('pagehide', hide);
       unsubscribe();
       capture.current = null;
       handTrackingService.stop();
@@ -154,7 +156,8 @@ export default function UzSLResearchPage() {
     clear();
     trialTarget.current = target;
     capture.current = [];
-    lastTime.current = -Infinity;
+    // Exclude any frame whose processing began before the requested boundary.
+    lastTime.current = performance.now() - 100;
     setPhase('recording');
   }
 

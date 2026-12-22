@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { cameraService } from '../services/camera';
 import type { CameraDevice } from '../services/camera';
 import { signalDB, importPersonalSigns } from '../store/signStore';
@@ -16,7 +17,7 @@ import type { CommunitySignPackage, BackupSign, BackupPoint } from '../services/
 export function SettingsPage() {
   const { signs, loadSigns } = useSignStore();
   const [devices, setDevices] = useState<CameraDevice[]>([]);
-  const [selectedCamera, setSelectedCamera] = useState<string>('');
+  const [selectedCamera, setSelectedCamera] = useState(() => cameraService.getPreferredDevice());
   const [recognitionThreshold, setRecognitionThreshold] = useState(0.7);
   const [minSamples, setMinSamples] = useState(5);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -40,11 +41,7 @@ export function SettingsPage() {
   useEffect(() => {
     void loadSigns();
     const unsubscribeSpeech = speechService.subscribe(setSpeechState);
-    cameraService.getDevices().then((devs) => {
-      setDevices(devs);
-      const current = cameraService.getState().device?.deviceId;
-      if (current) setSelectedCamera(current);
-    });
+    void cameraService.getDevices().then(setDevices);
 
     // Load settings from localStorage
     const stored = localStorage.getItem('signal-settings');
@@ -89,11 +86,9 @@ export function SettingsPage() {
   };
 
   // Handle camera change
-  const handleCameraChange = async (deviceId: string) => {
+  const handleCameraChange = (deviceId: string) => {
+    cameraService.setPreferredDevice(deviceId);
     setSelectedCamera(deviceId);
-    const stream = await cameraService.start(deviceId);
-    if (stream) showSuccess('Camera changed');
-    else showError(cameraService.getState().error || 'Could not switch camera');
   };
 
   const testSpeech = async () => {
@@ -129,6 +124,8 @@ export function SettingsPage() {
       localStorage.removeItem('signal-signs-storage');
       localStorage.removeItem('signal-quick-phrases');
       localStorage.removeItem('signal-settings');
+      cameraService.setPreferredDevice('');
+      setSelectedCamera('');
 
       // Reload
       window.location.reload();
@@ -379,13 +376,13 @@ export function SettingsPage() {
             <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
             <circle cx="12" cy="12" r="4" />
           </svg>
-          Camera
+          Камера
         </h2>
 
         <div className="space-y-6">
           <div>
             <label htmlFor="camera-select" className="label">
-              Active Camera
+              Камера для этой вкладки
             </label>
             <select
               id="camera-select"
@@ -393,24 +390,23 @@ export function SettingsPage() {
               value={selectedCamera}
               onChange={(e) => handleCameraChange(e.target.value)}
             >
-              {devices.map((device) => (
-                <option key={device.deviceId} value={device.deviceId}>
-                  {device.label} {device.deviceId === selectedCamera ? '(active)' : ''}
-                </option>
+              <option value="">По умолчанию</option>
+              {selectedCamera && !devices.some(device => device.deviceId === selectedCamera) &&
+                <option value={selectedCamera} disabled>Выбранная камера недоступна</option>}
+              {devices.filter(device => device.deviceId).map(device => (
+                <option key={device.deviceId} value={device.deviceId}>{device.label}</option>
               ))}
-              {devices.length === 0 && <option value="">No cameras found</option>}
             </select>
-            {devices.length === 0 && (
-              <p className="text-body-sm text-pink mt-2">
-                No camera devices detected. Please connect a camera and refresh.
-              </p>
-            )}
+            <p className="mt-2 text-sm text-white/75">
+              Выбор не включает камеру. Он действует при следующем запуске и сбрасывается при перезагрузке страницы.
+            </p>
+            <Link className="mt-3 inline-block text-green-300 underline" to="/tracking-lab">Открыть проверку камеры</Link>
           </div>
 
           <div className="divider"></div>
 
           <div>
-            <label className="label">Camera Permissions</label>
+            <p className="label">Доступ к камере</p>
             <div className="space-y-3">
               <button
                 className="btn btn-outline w-full"
@@ -429,10 +425,10 @@ export function SettingsPage() {
                   <path d="M1 20v-6a2 2 0 0 1 2-2h6" />
                   <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
                 </svg>
-                Refresh Camera List
+                Обновить список камер
               </button>
               <p className="text-body-sm text-white/45">
-                If your camera isn't listed, check browser permissions and try refreshing.
+                Браузер может скрывать список до первого разрешения. Запустите проверку камеры по ссылке выше.
               </p>
             </div>
           </div>

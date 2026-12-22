@@ -110,7 +110,12 @@ export function TalkPage() {
     if (update.accepted) setRecognizedGestures(uzslGestureHistory.getHistory());
   }, []);
   const session = useUzslSession(observeUzsl);
-  const { state: uzslModelState, sendFrame } = session;
+  const { state: uzslModelState, sendFrame, stop: stopUzsl } = session;
+  const endCapture = useCallback(() => {
+    setShowCameraSelect(false);
+    setPersonalCamera(false);
+    stopUzsl();
+  }, [stopUzsl]);
   const cameraRequested = activeLanguageCode !== 'uzsl' ? personalCamera : session.mode === 'server' ||
     (session.mode === 'browser' && uzslModelState === 'ready');
 
@@ -133,13 +138,19 @@ export function TalkPage() {
   useEffect(() => {
     if (!cameraRequested) return;
     let active = true;
+    const ended = () => {
+      if (!active) return;
+      endCapture();
+      showError('Kamera uzildi. Qaytadan yoqing.');
+    };
     const unsubscribe = cameraService.subscribe((state) => {
       setCameraActive(state.isActive);
       setCameraError(state.error);
       if (videoRef.current) videoRef.current.srcObject = state.stream;
+      state.stream?.getVideoTracks()[0]?.addEventListener('ended', ended, { once: true });
     });
     void cameraService.start().then(() => cameraService.getDevices()).then((cameras) => {
-      if (active) setDevices(cameras);
+      if (active) setDevices(cameras.filter(device => device.deviceId));
     });
     return () => {
       active = false;
@@ -151,24 +162,25 @@ export function TalkPage() {
       setShowCameraSelect(false);
       setTrackingSnapshot(null);
     };
-  }, [cameraRequested]);
+  }, [cameraRequested, endCapture]);
 
   useEffect(() => {
     if (!cameraRequested || !cameraActive || !videoRef.current) return;
     let active = true;
     const unsubscribe = handTrackingService.subscribe((state) => {
+      if (!active) return;
+      if (state.state === 'error') {
+        endCapture();
+        showError('Qo‘llarni kuzatish to‘xtadi. Ulanishni tekshirib, qayta yoqing.');
+        return;
+      }
       setTrackingSnapshot(state.result);
       if (canvasRef.current && videoRef.current) {
         handTrackingService.drawLandmarks(canvasRef.current, videoRef.current);
       }
     });
-    void handTrackingService.initialize().then((ready) => {
-      if (!active) return;
-      if (!ready) {
-        showError('Hand tracking could not load. Check your internet connection and refresh.');
-        return;
-      }
-      if (videoRef.current) void handTrackingService.start(videoRef.current);
+    void handTrackingService.start(videoRef.current).then(ready => {
+      if (active && !ready) endCapture();
     });
     return () => {
       active = false;
@@ -176,7 +188,7 @@ export function TalkPage() {
       handTrackingService.stop();
       setTrackingSnapshot(null);
     };
-  }, [cameraRequested, cameraActive]);
+  }, [cameraRequested, cameraActive, endCapture]);
 
   // Speech service
   useEffect(() => {
@@ -338,9 +350,14 @@ export function TalkPage() {
 
   useEffect(() => {
     if (!personalCamera) return;
-    const hide = () => { if (document.hidden) setPersonalCamera(false); };
+    const stop = () => setPersonalCamera(false);
+    const hide = () => { if (document.hidden) stop(); };
     document.addEventListener('visibilitychange', hide);
-    return () => document.removeEventListener('visibilitychange', hide);
+    window.addEventListener('pagehide', stop);
+    return () => {
+      document.removeEventListener('visibilitychange', hide);
+      window.removeEventListener('pagehide', stop);
+    };
   }, [personalCamera]);
 
   useEffect(() => {
@@ -415,9 +432,13 @@ export function TalkPage() {
   }, [trackingSnapshot]);
 
   // Handle camera device change
-  const handleDeviceChange = async (deviceId: string) => {
-    setShowCameraSelect(false);
-    await cameraService.start(deviceId);
+  const handleDeviceChange = (deviceId: string) => {
+    if (!cameraRequested || document.hidden) return;
+    cameraService.setPreferredDevice(deviceId);
+    // Never mix cameras in one recognition window or continue sending
+    // a new device's coordinates under an earlier server session.
+    endCapture();
+    showInfo('Kamera tanlandi. Boshlash uchun kamerani qayta yoqing.');
   };
 
   // Confirm recognition
@@ -751,7 +772,7 @@ export function TalkPage() {
                 </h3>
                 <p className="text-offwhite/70 mb-4">{cameraError}</p>
                 <div className="flex flex-col sm:flex-row gap-3 justify-center">
-                  <button className="btn btn-accent" onClick={() => cameraService.start()}>
+                  <button className="btn btn-accent" onClick={() => { if (cameraRequested && !document.hidden) void cameraService.start(); }}>
                     Retry
                   </button>
                   <button className="btn btn-outline" onClick={() => setShowCameraSelect(true)}>
@@ -1028,7 +1049,7 @@ export function TalkPage() {
         )}
 
         {/* Camera Select Modal */}
-        {showCameraSelect && (
+        {cameraRequested && showCameraSelect && (
           <div
             className="modal-overlay"
             onClick={() => setShowCameraSelect(false)}
@@ -1040,7 +1061,9 @@ export function TalkPage() {
               <h3 id="camera-select-title" className="font-display font-bold text-heading-md mb-4">
                 Select Camera
               </h3>
+              <p className="mb-3 text-sm text-white/75">Kamerani almashtirish joriy seansni to‘xtatadi.</p>
               <div className="space-y-2 max-h-60 overflow-y-auto">
+                <button className="btn btn-outline w-full" onClick={() => handleDeviceChange('')}>Standart kamera</button>
                 {devices.map((device) => (
                   <button
                     key={device.deviceId}
@@ -1048,9 +1071,6 @@ export function TalkPage() {
                     onClick={() => handleDeviceChange(device.deviceId)}
                   >
                     <span className="font-medium">{device.label}</span>
-                    <span className="text-micro text-white/50 ml-2">
-                      {device.deviceId.slice(0, 12)}...
-                    </span>
                   </button>
                 ))}
                 {devices.length === 0 && (

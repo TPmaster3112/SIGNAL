@@ -122,6 +122,10 @@ def check(page, directory, url, python, report_dir=None):
     start.click()
     page.get_by_label("Следующий класс").select_option("rahmat")
     button("Отметить границу и следующий сегмент").click()
+    # The controls may be well below a muted video. Playback must continue
+    # with fresh camera frames rather than relying on visible-only autoplay.
+    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    page.wait_for_function("!document.querySelector('main video').paused")
     button("Завершить").click()
     button("Просмотреть").click()
     assert not button("Сохранить границы").count()

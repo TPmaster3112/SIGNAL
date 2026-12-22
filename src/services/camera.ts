@@ -14,6 +14,17 @@ export interface CameraState {
 
 class CameraService {
   private startRequest = 0;
+  // Held in memory for this tab only. Device choice never grants capture permission.
+  private preferredDevice = '';
+
+  setPreferredDevice(deviceId: string) {
+    this.preferredDevice = deviceId;
+  }
+
+  getPreferredDevice() {
+    return this.preferredDevice;
+  }
+
   private state: CameraState = {
     stream: null,
     device: null,
@@ -40,9 +51,9 @@ class CameraService {
       const devices = await navigator.mediaDevices.enumerateDevices();
       return devices
         .filter((d): d is MediaDeviceInfo => d.kind === 'videoinput')
-        .map((d) => ({
+        .map((d, index) => ({
           deviceId: d.deviceId,
-          label: d.label || `Camera ${d.deviceId.slice(0, 8)}`,
+          label: d.label || `Camera ${index + 1}`,
           kind: 'videoinput' as const,
         }));
     } catch {
@@ -51,7 +62,7 @@ class CameraService {
   }
 
   async start(
-    deviceId?: string,
+    deviceId: string = this.preferredDevice,
     facingMode: 'user' | 'environment' = 'user'
   ): Promise<MediaStream | null> {
     if (this.state.stream) this.stop();
@@ -60,6 +71,7 @@ class CameraService {
     this.state.facingMode = facingMode;
     this.notify();
 
+    let acquired: MediaStream | undefined;
     try {
       const constraints: MediaStreamConstraints = {
         video: {
@@ -73,11 +85,13 @@ class CameraService {
       };
 
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      acquired = stream;
       if (requestId !== this.startRequest) {
         stream.getTracks().forEach((track) => track.stop());
         return null;
       }
       const track = stream.getVideoTracks()[0];
+      if (!track || track.readyState === 'ended') throw new Error('Камера отключена.');
       const settings = track.getSettings();
 
       this.state.stream = stream;
@@ -96,7 +110,10 @@ class CameraService {
 
       return stream;
     } catch (error) {
+      acquired?.getTracks().forEach(track => track.stop());
       if (requestId !== this.startRequest) return null;
+      this.state.device = null;
+      this.state.stream = null;
       this.state.error = error instanceof Error ? error.message : 'Failed to start camera';
       this.state.isActive = false;
       this.notify();
@@ -118,9 +135,8 @@ class CameraService {
   switchCamera() {
     if (this.state.stream) {
       const newFacingMode = this.state.facingMode === 'user' ? 'environment' : 'user';
-      const currentDeviceId = this.state.device?.deviceId;
       this.stop();
-      this.start(currentDeviceId, newFacingMode);
+      void this.start('', newFacingMode);
     }
   }
 

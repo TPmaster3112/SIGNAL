@@ -29,6 +29,24 @@ interface HandTrackingState {
   error: string | null;
 }
 
+function coordinate(value: unknown) {
+  return typeof value === 'number' && Math.abs(value) <= 3.4e38 ? value : 0;
+}
+
+// Holistic supplies 21 normalized xyz points per tracked hand. A partial
+// array would otherwise count as a hand while its model slot was zero-filled.
+function readHand(value: unknown): Landmark[] | undefined {
+  if (!Array.isArray(value) || value.length !== 21) return;
+  let seen = false;
+  for (const point of value) {
+    for (const coord of [point?.x, point?.y, point?.z]) {
+      if (!Number.isFinite(coord) || Math.abs(coord) > 3.4e38) return;
+      if (Math.fround(coord) !== 0) seen = true;
+    }
+  }
+  return seen ? value : undefined;
+}
+
 const CONNECTIONS = [
   // Thumb
   [0, 1],
@@ -75,7 +93,8 @@ class HandTrackingService {
   private holistic: any = null;
   private initializationPromise: Promise<boolean> | null = null;
   private video: HTMLVideoElement | null = null;
-  private frameId: number | null = null;
+  private cancelFrame: (() => void) | null = null;
+  private sampleTime = 0;
   private isRunning = false;
   private isSending = false;
   private generation = 0;
@@ -117,12 +136,12 @@ class HandTrackingService {
         };
         if (!mediaPipe.Holistic) throw new Error('MediaPipe Holistic failed to initialize');
 
-        this.holistic = new mediaPipe.Holistic({
+        const holistic = new mediaPipe.Holistic({
           locateFile: (file: string) =>
             `https://cdn.jsdelivr.net/npm/@mediapipe/holistic@${holisticVersion}/${file}`,
         });
 
-        this.holistic.setOptions({
+        holistic.setOptions({
           modelComplexity: 0,
           smoothLandmarks: true,
           enableSegmentation: false,
@@ -132,7 +151,8 @@ class HandTrackingService {
           minTrackingConfidence: 0.5,
         });
 
-        this.holistic.onResults((results: any) => this.onResults(results));
+        holistic.onResults((results: any) => this.onResults(results));
+        this.holistic = holistic;
 
         this.state.state = 'idle';
         this.notify();
@@ -155,7 +175,8 @@ class HandTrackingService {
     // MediaPipe can finish after a route change. Never deliver a prior camera
     // session's landmarks to the next signer or schedule a second render loop.
     if (!this.isRunning || this.generation !== this.sendingGeneration) return;
-    const now = performance.now();
+    this.sendingGeneration = -1;
+    const now = this.sampleTime;
     this.frameCount++;
 
     if (now - this.fpsUpdateTime >= 1000) {
@@ -164,41 +185,25 @@ class HandTrackingService {
       this.fpsUpdateTime = now;
     }
 
-    const signVector = this.buildUzslVector(results);
-    const tracked = [
-      { landmarks: results.leftHandLandmarks, handedness: 'Left' as const },
-      { landmarks: results.rightHandLandmarks, handedness: 'Right' as const },
-    ].filter((hand) => Array.isArray(hand.landmarks));
-    if (tracked.length > 0) {
-      const hands: HandLandmarks[] = tracked.map(({ landmarks, handedness }) => ({
-        landmarks: landmarks.map((lm: any) => ({
-          x: lm.x,
-          y: lm.y,
-          z: lm.z,
-          visibility: lm.visibility,
-        })),
-        handedness,
-        score: 1,
-      }));
-
-      this.state.result = {
-        hands,
-        signVector,
-        imageWidth: results.image?.width || 640,
-        imageHeight: results.image?.height || 480,
-        timestamp: now,
-      };
-      this.state.state = 'tracking';
-    } else {
-      this.state.state = 'lost';
-      this.state.result = {
-        hands: [],
-        signVector,
-        imageWidth: 640,
-        imageHeight: 480,
-        timestamp: now,
-      };
-    }
+    const leftHandLandmarks = readHand(results.leftHandLandmarks);
+    const rightHandLandmarks = readHand(results.rightHandLandmarks);
+    const signVector = this.buildUzslVector({ ...results, leftHandLandmarks, rightHandLandmarks });
+    const hands: HandLandmarks[] = [];
+    const add = (points: Landmark[] | undefined, handedness: HandLandmarks['handedness']) => {
+      if (!points) return;
+      hands.push({ handedness, landmarks: points.map(({x, y, z, visibility}) => ({x, y, z, visibility})),
+        // Legacy presence flag. Holistic does not expose a per-hand probability.
+        score: 1 });
+    };
+    add(leftHandLandmarks, 'Left');
+    add(rightHandLandmarks, 'Right');
+    this.state.result = {
+      hands, signVector,
+      imageWidth: this.video?.videoWidth || results.image?.width || 640,
+      imageHeight: this.video?.videoHeight || results.image?.height || 480,
+      timestamp: now,
+    };
+    this.state.state = hands.length ? 'tracking' : 'lost';
 
     this.notify();
   }
@@ -214,12 +219,11 @@ class HandTrackingService {
     ) => {
       for (let i = 0; i < count; i++) {
         const point = landmarks?.[i];
-        vector[offset++] = Number.isFinite(point?.x) ? point.x : 0;
-        vector[offset++] = Number.isFinite(point?.y) ? point.y : 0;
-        vector[offset++] = Number.isFinite(point?.z) ? point.z : 0;
+        vector[offset++] = coordinate(point?.x);
+        vector[offset++] = coordinate(point?.y);
+        vector[offset++] = coordinate(point?.z);
         if (dimensions === 4)
-          vector[offset++] =
-            visibility && Number.isFinite(point?.visibility) ? point.visibility : 0;
+          vector[offset++] = visibility ? coordinate(point?.visibility) : 0;
       }
     };
     append(results.faceLandmarks, 468, 3);
@@ -238,38 +242,62 @@ class HandTrackingService {
     }
 
     try {
+      // Muted autoplay may be suspended when the signer scrolls to the
+      // controls. Request playback for this explicitly started camera.
+      if (videoElement.srcObject) await videoElement.play();
+      if (this.generation !== generation) return false;
       this.video = videoElement;
       this.isRunning = true;
       this.state.state = 'tracking';
       this.state.error = null;
       this.notify();
+      // A 60 Hz display must not insert multiple copies of a 15 Hz camera frame.
+      const decoded = typeof videoElement.requestVideoFrameCallback === 'function' &&
+        typeof videoElement.cancelVideoFrameCallback === 'function';
+      let lastMediaTime: number | undefined;
+      const schedule = () => {
+        if (generation !== this.generation || !this.isRunning) return;
+        if (decoded) {
+          const id = videoElement.requestVideoFrameCallback(() => void processFrame());
+          this.cancelFrame = () => videoElement.cancelVideoFrameCallback(id);
+        } else {
+          const id = requestAnimationFrame(() => void processFrame());
+          this.cancelFrame = () => cancelAnimationFrame(id);
+        }
+      };
       const processFrame = async () => {
         if (generation !== this.generation || !this.isRunning || !this.video || !this.holistic) return;
-        if (this.video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !this.isSending) {
+        this.cancelFrame = null;
+        const mediaTime = this.video.currentTime;
+        const fresh = decoded || !Number.isFinite(mediaTime) || mediaTime !== lastMediaTime;
+        if (fresh && this.video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !this.isSending) {
           this.isSending = true;
           this.sendingGeneration = generation;
+          this.sampleTime = performance.now();
+          lastMediaTime = mediaTime;
           try {
             await this.holistic.send({ image: this.video });
           } catch (error) {
             if (generation !== this.generation) return;
             this.state.error = error instanceof Error ? error.message : 'Hand tracking failed';
             this.state.state = 'error';
+            this.state.result = null;
+            this.state.fps = 0;
             this.isRunning = false;
             this.notify();
           } finally {
             this.isSending = false;
+            this.sendingGeneration = -1;
           }
         }
-        if (generation === this.generation && this.isRunning)
-          this.frameId = requestAnimationFrame(() => {
-            void processFrame();
-          });
+        schedule();
       };
-      this.frameId = requestAnimationFrame(() => {
-        void processFrame();
-      });
+      schedule();
       return true;
     } catch (error) {
+      if (this.generation !== generation) return false;
+      this.isRunning = false;
+      this.state.result = null;
       this.state.state = 'error';
       this.state.error = error instanceof Error ? error.message : 'Failed to start hand tracking';
       this.notify();
@@ -282,10 +310,11 @@ class HandTrackingService {
     this.frameCount = 0;
     this.fpsUpdateTime = performance.now();
     this.isRunning = false;
-    if (this.frameId !== null) cancelAnimationFrame(this.frameId);
-    this.frameId = null;
+    this.cancelFrame?.();
+    this.cancelFrame = null;
     this.video = null;
     this.state.state = 'idle';
+    this.state.error = null;
     this.state.result = null;
     this.state.fps = 0;
     this.notify();
@@ -296,7 +325,8 @@ class HandTrackingService {
   }
 
   // Draw landmarks on canvas
-  drawLandmarks(canvas: HTMLCanvasElement, video: HTMLVideoElement) {
+  drawLandmarks(canvas: HTMLCanvasElement, video: HTMLVideoElement,
+    { showConnections = true, showLandmarks = true, showHandedness = true } = {}) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -335,7 +365,7 @@ class HandTrackingService {
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
 
-      CONNECTIONS.forEach(([start, end]) => {
+      if (showConnections) CONNECTIONS.forEach(([start, end]) => {
         const p1 = landmarks[start];
         const p2 = landmarks[end];
         if (p1 && p2) {
@@ -348,7 +378,7 @@ class HandTrackingService {
 
       // Draw landmarks
       ctx.fillStyle = color;
-      landmarks.forEach((lm, i) => {
+      if (showLandmarks) landmarks.forEach((lm, i) => {
         const x = pointX(lm.x);
         const y = pointY(lm.y);
         ctx.beginPath();
@@ -356,7 +386,7 @@ class HandTrackingService {
         ctx.fill();
 
         // Draw landmark index for wrist
-        if (i === 0) {
+        if (showHandedness && i === 0) {
           ctx.fillStyle = '#111111';
           ctx.font = '10px monospace';
           ctx.textAlign = 'center';
