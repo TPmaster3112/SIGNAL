@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -12,7 +13,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 ORIGIN = "https://tpmaster3112.github.io"
 PAGES = ORIGIN + "/SIGNAL/"
 RENDER = "https://signal-ls4s.onrender.com/api/"
-DATA = Path(__file__).resolve().parents[1] / "src" / "data"
+ROOT = Path(__file__).resolve().parents[1]
+DATA = ROOT / "src" / "data"
 BASE = json.loads((DATA / "uzslBaseline.json").read_text(encoding="utf-8"))
 RESEARCH = json.loads((DATA / "uzslResearch.json").read_text(encoding="utf-8"))
 
@@ -48,6 +50,34 @@ def verify_pages(index_sha):
     return "verified"
 
 
+def revision_status(reported, expected):
+    """Render builds from uzsl-service. A UI-only release can leave its SHA behind."""
+    unknown = "different-revision"
+    if not all(isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha)
+               for sha in (reported, expected)):
+        return unknown
+    if reported == expected:
+        return "current"
+
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], cwd=ROOT, check=True, capture_output=True, timeout=5,
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, text=True
+        ).stdout.strip()
+
+    try:
+        # Only trust an ancestor from the fetched history, never fetch a ref from HTTP input.
+        git("merge-base", "--is-ancestor", reported, expected)
+        service = git("ls-tree", expected, "--", "uzsl-service")
+        if (re.fullmatch(r"040000 tree [0-9a-f]{40}\tuzsl-service", service) and
+                service == git("ls-tree", reported, "--", "uzsl-service")):
+            print(f"Identical uzsl-service tree at Render {reported} and Pages {expected}")
+            return "same-service"
+    except (OSError, subprocess.SubprocessError):
+        pass  # Missing history or Git cannot attest equivalence.
+    return unknown
+
+
 def verify_health():
     health = json.loads(read(RENDER + "health", 512_000, origin=True))
     if not isinstance(health, dict) or health.get("ready") is not True or health.get("language") != "uzsl":
@@ -67,7 +97,7 @@ def verify_health():
     revision = health.get("sourceRevision")
     if not revision:
         return "compatible"
-    return "current" if revision == os.environ.get("GITHUB_SHA") else "different-revision"
+    return revision_status(revision, os.environ.get("GITHUB_SHA"))
 
 
 def verify_ready():
@@ -108,7 +138,7 @@ def main():
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
             out.write(f"health={health}\nready={ready}\n")
-    return int(health != "current" or ready != "ready")
+    return int(health not in {"current", "same-service"} or ready != "ready")
 
 
 if __name__ == "__main__":

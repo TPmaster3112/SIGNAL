@@ -105,3 +105,47 @@ def test_websocket_smoke_checks_every_ack_prediction_and_reset():
     for bad in (1, 31, 32, 33, 38, 39):
         with pytest.raises(ValueError):
             exchange(Fake(bad), lambda _: None)
+
+
+def test_revision_only_accepts_unchanged_service_from_ancestor(tmp_path, monkeypatch):
+    import subprocess
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    def commit(file):
+        file.write_text("change-" + file.name)
+        git("add", ".")
+        git("-c", "user.name=test", "-c", "user.email=test@example.org",
+            "commit", "-m", file.name)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    monkeypatch.setattr(check, "ROOT", tmp_path)
+    (tmp_path / "uzsl-service").mkdir()
+    first = commit(tmp_path / "uzsl-service" / "server.py")
+    frontend = commit(tmp_path / "ui.ts")
+    update = commit(tmp_path / "uzsl-service" / "requirements.txt")
+    assert check.revision_status(first, first) == "current"
+    assert check.revision_status(first, frontend) == "same-service"
+    assert check.revision_status(frontend, first) == "different-revision"
+    assert check.revision_status(first, update) == "different-revision"
+    assert check.revision_status("f" * 40, update) == "different-revision"
+    assert check.revision_status(first, "e" * 40) == "different-revision"
+    with patch.object(check.subprocess, "run") as command:
+        for value in (True, ["foo"], "-v", first + "\n", "xyz", "HEAD", "a" * 39, first + ":src"):
+            assert check.revision_status(value, first) == "different-revision"
+        command.assert_not_called()
+
+
+@pytest.mark.parametrize("health,ready,code", [
+    ("current", "ready", 0), ("same-service", "ready", 0),
+    ("same-service", "failed", 1), ("different-revision", "ready", 1),
+    ("compatible", "ready", 1), ("legacy", "ready", 1),
+])
+def test_only_verified_ready_releases_allow_inference(health, ready, code, monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "argv", ["check_deployment.py", "render"])
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    with patch.object(check, "check", side_effect=[health, ready]):
+        assert check.main() == code
+    assert (tmp_path / "out").read_text() == f"health={health}\nready={ready}\n"
