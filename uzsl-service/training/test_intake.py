@@ -268,3 +268,21 @@ def test_recorded_expansion_must_match_its_reviewed_definition():
         altered = copy.deepcopy(manifest)
         altered["classes"][-1].update(changed)
         assert "definition" in " ".join(validate_inputs(data, altered, require_coverage=False))
+
+
+def test_evaluation_only_is_a_separate_capture_purpose(tmp_path):
+    data = make_dataset()
+    for row in data["utterances"]:
+        row["purpose"] = "research-evaluation"
+    path = write(tmp_path / "separate.json", data)
+    assert len(read_exports(path, baseline(), research_evaluation=True)["utterances"]) == 3
+    with pytest.raises(ValueError, match="purpose"):
+        read_exports(path, baseline())
+    with pytest.raises(ValueError, match="purpose"):
+        authorize(data, baseline(), {}, 1729)
+    with pytest.raises(ValueError, match="purpose"):
+        read_exports(write(path, make_dataset()), baseline(), research_evaluation=True)
+    from .dataset_integrity import build_dataset_integrity
+    item = make_input()
+    item["dataset"]["utterances"][0]["purpose"] = "research-evaluation"
+    assert "recording purpose" in " ".join(build_dataset_integrity(item)["errors"])

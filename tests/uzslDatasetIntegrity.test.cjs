@@ -453,3 +453,13 @@ test('explicit scope, active consent and recorder cadence are required', () => {
     assert.equal(integrity.buildDatasetIntegrity(input).ok, false);
   }
 });
+
+test('evaluation-only and unrecognized recording purposes cannot pass training integrity', () => {
+  for (const purpose of ['research-evaluation','other',null]) {
+    const data = makeSyntheticInput();
+    data.dataset.utterances[0].purpose = purpose;
+    const result = integrity.buildDatasetIntegrity(data);
+    assert.equal(result.ok, false);
+    assert.match(result.errors.join(' '), /recording purpose/);
+  }
+});

@@ -37,3 +37,5 @@ npm run preview
 - [Сбор, обучение, сравнение и выпуск](uzsl-service/training/README.md) · [Источники и права](uzsl-service/DATA_SOURCES.md)
 - [Архитектура](uzsl-service/ARCHITECTURE.md) · [Проверка камеры](uzsl-service/CAMERA_SMOKE_TEST.md) · [Условия выпуска](uzsl-service/RELEASE_CHECKLIST.md)
 - [Исследование продуктовых решений](PRODUCT_RESEARCH.md)
+
+[Независимая проверка экспериментальной модели без обучения](docs/RESEARCH_EVALUATION.md) поддерживает отдельные записи и локальную сводку в Model Lab.

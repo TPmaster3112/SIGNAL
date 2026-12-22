@@ -608,6 +608,8 @@ def build_dataset_integrity(payload: dict[str, Any]) -> dict[str, Any]:
             report["schemaErrors"].append(f"{prefix}.sessionId is required")
         if utterance.get("language") != "uzsl":
             report["schemaErrors"].append(f"{prefix}.language must be uzsl")
+        if utterance.get("purpose", "collection") != "collection":
+            report["authorizationErrors"].append(f"{prefix} recording purpose does not allow training")
         if utterance.get("consentConfirmed") is not True:
             report["authorizationErrors"].append(f"{prefix}.consentConfirmed must be true")
         if utterance.get("boundaryMethod") != "human-marked":

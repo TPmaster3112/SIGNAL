@@ -69,7 +69,7 @@ def identity_for(classes):
     return identity
 
 
-def read_exports(path: Path, classes):
+def read_exports(path: Path, classes, *, research_evaluation=False):
     """One file per tab export. Enforce the per-tab limit before merging."""
     files = sorted(path.glob("*.json")) if path.is_dir() else [path]
     _require(files, "No JSON exports found")
@@ -77,7 +77,7 @@ def read_exports(path: Path, classes):
     for file in files:
         _require(file.is_file() and file.stat().st_size <= MAX_EXPORT_BYTES, "Expected a JSON export up to 24 MiB")
         export = load_json(file)
-        _check(validate_inputs(export, classes, require_coverage=False))
+        _check(validate_inputs(export, classes, require_coverage=False, research_evaluation=research_evaluation))
         rows = export["utterances"]
         _require(sum(len(u["frames"]) for u in rows) <= MAX_TAB_FRAMES, "Export exceeds 600 frames per tab")
         records.extend(rows)

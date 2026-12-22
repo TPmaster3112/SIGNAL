@@ -276,6 +276,9 @@ export default function UzSLResearchPage() {
         </section>
       </div>
       <p className="text-sm leading-relaxed text-white/65">
+        Для специалистов · <Link className="underline" to="/uzsl-data?purpose=research-evaluation">Собрать отдельные записи для проверки без обучения</Link>
+      </p>
+      <p className="text-sm leading-relaxed text-white/65">
         <a className="underline" href="https://github.com/sayfullo1994sm-byte/uzbek-sign-language-ai/tree/2fec9468f37f772b16a35a81cd3cf8d8aa7d15c6">Модель Sayfullo Bo‘rixonzoda</a> · <a className="underline" href={import.meta.env.BASE_URL + 'licenses/uzsl-research-mit.txt'}>MIT</a>. Результаты не добавляются в основной словарь. <Link className="underline" to="/learn">К 50 базовым жестам</Link>
       </p>
     </section>

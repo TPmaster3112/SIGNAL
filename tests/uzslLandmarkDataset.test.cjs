@@ -166,3 +166,14 @@ test('reviewed collection requires the full prefix, valid index and reviewer fie
   assert.equal(generateUzslDatasetReadinessReport(fixture(),undefined,
     {minParticipants:1,minSamplesPerClass:1}).isReadyForTraining,false);
 });
+
+test('recordings in one export must have the same known purpose', () => {
+  const dataset = fixture();
+  dataset.utterances[0].purpose = 'research-evaluation';
+  assert.deepEqual(validateUzslLandmarkDataset(dataset), []);
+  dataset.utterances.push({...fixture().utterances[0], id:'second', purpose:'collection'});
+  assert.match(validateUzslLandmarkDataset(dataset).join(' '), /purpose/);
+  dataset.utterances.length = 1;
+  dataset.utterances[0].purpose = null;
+  assert.match(validateUzslLandmarkDataset(dataset).join(' '), /purpose/);
+});

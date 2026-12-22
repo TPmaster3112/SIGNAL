@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { hashCanonicalObject } from '../services/uzslHash';
 import { readAndValidateJsonFile } from '../services/uzslJsonIo';
 import { cameraService } from '../services/camera';
@@ -21,6 +22,8 @@ const BASE_CLASSES = UZSL_50_WORDS.map(({ id, uzbek }) => ({ id, gloss: uzbek })
 const BASE_CLASS_IDS = BASE_CLASSES.map(({ id }) => id);
 
 export default function UzSLDataCollectionPage() {
+  const [params] = useSearchParams();
+  const [forEvaluation, setForEvaluation] = useState(() => params.get('purpose') === 'research-evaluation');
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -301,6 +304,7 @@ export default function UzSLDataCollectionPage() {
       participantId: participantId.trim(),
       sessionId: sessionId.trim(),
       consentConfirmed: true,
+      purpose: forEvaluation ? 'research-evaluation' : 'collection',
       source: 'SIGNAL browser landmark recorder',
       boundaryMethod: 'human-marked',
       nominalSampleRateHz: 10,
@@ -344,7 +348,7 @@ export default function UzSLDataCollectionPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `signal-uzsl-landmarks-${crypto.randomUUID()}.json`;
+    link.download = `signal-uzsl-landmarks-${forEvaluation ? 'eval-' : ''}${crypto.randomUUID()}.json`;
     link.click();
     URL.revokeObjectURL(url);
     setError('');
@@ -367,7 +371,7 @@ export default function UzSLDataCollectionPage() {
         <p className="text-xs uppercase tracking-[0.25em] text-green-300">SIGNAL / ТОЛЬКО ПО СОГЛАСИЮ</p>
         <h1 id="collection-title" className="text-3xl font-semibold text-white md:text-5xl">Сбор последовательностей UzSL</h1>
         <p className="max-w-3xl text-white/60">
-          Запись начинается только после явного подтверждения и нажатия кнопки. Сохраняются только landmarks в памяти браузера; видео не записывается и не отправляется. Границы знаков размечаются вручную.
+          Запись начинается только после явного подтверждения и нажатия кнопки. Координаты остаются в памяти вкладки до экспорта. Видео не записывается и не отправляется. Границы знаков размечаются вручную.
         </p>
       </header>
 
@@ -443,13 +447,28 @@ export default function UzSLDataCollectionPage() {
               )}
             </>
           )}
+          <label className="block space-y-1 text-sm text-white/75">
+            Назначение записи
+            <select className="input w-full" value={forEvaluation ? 'research-evaluation' : 'collection'}
+              disabled={isRecording || drafts.length > 0 || consentConfirmed}
+              onChange={event => setForEvaluation(event.target.value === 'research-evaluation')}>
+              <option value="collection">Сбор для последующего рассмотрения</option>
+              <option value="research-evaluation">Только проверка модели с 1 456 метками</option>
+            </select>
+          </label>
+          {forEvaluation && <p className="text-sm text-green-200">
+            Эти записи можно использовать только для проверки внешней модели. Обучение по ним заблокировано.
+            Сохраняйте их отдельно от набора для обучения.
+          </p>}
           <label className="flex gap-3 text-sm leading-relaxed text-white/70">
             <input type="checkbox" checked={consentConfirmed} onChange={(event) => {
               if (!event.target.checked && isRecording) cancelRecording();
               setConsentConfirmed(event.target.checked);
-              setCameraEnabled(event.target.checked);
+              if (!event.target.checked) setCameraEnabled(false);
             }} className="mt-1 accent-green-400" />
-            Участник дал явное информированное согласие на локальную запись landmarks для исследования и возможного обучения.
+            {forEvaluation
+              ? 'Участник дал явное согласие на запись координат и локальную проверку внешней модели без обучения.'
+              : 'Участник дал явное информированное согласие на локальную запись координат для исследования и возможного обучения.'}
           </label>
           {currentSegmentKind === 'sign' && currentDefinition?.description &&
             <p className="rounded-lg bg-white/5 p-3 text-sm break-words">{currentDefinition.description}</p>}
@@ -470,7 +489,7 @@ export default function UzSLDataCollectionPage() {
                 <button type="button" className="btn btn-accent" onClick={finishRecording}>Завершить</button>
                 <button type="button" className="btn btn-outline" onClick={cancelRecording}>Отменить</button>
               </div>
-              <p className="text-xs text-white/45">Кнопка границы завершает текущий gloss и начинает следующий. Паузы не нужны; размечаются именно те границы, которые указал сборщик. Один черновик — до 30 секунд, вся вкладка — до 60 секунд landmark-данных.</p>
+              <p className="text-xs text-white/45">Кнопка границы завершает текущий gloss и начинает следующий. Границы задаёт сборщик. Один черновик — до 30 секунд, вся вкладка — до 60 секунд landmark-данных.</p>
             </div>
           )}
           {error && <p className="text-sm text-yellow-200" role="status">{error}</p>}

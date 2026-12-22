@@ -76,7 +76,7 @@ def validate_classes(manifest, *, full_prefix=False):
     return errors
 
 
-def validate_inputs(dataset, manifest, *, require_coverage=True):
+def validate_inputs(dataset, manifest, *, require_coverage=True, research_evaluation=False):
     errors = []
     if not isinstance(dataset, dict):
         return ["Dataset root must be an object"]
@@ -122,6 +122,9 @@ def validate_inputs(dataset, manifest, *, require_coverage=True):
             errors.append(f"{prefix}.sessionId must be a pseudonymous code (3–60)")
         if utterance.get("nominalSampleRateHz") != 10:
             errors.append(f"{prefix}.nominalSampleRateHz must be 10")
+        expected = "research-evaluation" if research_evaluation else "collection"
+        if utterance.get("purpose", "collection") != expected:
+            errors.append(f"{prefix} recording purpose must be {expected}")
         if utterance.get("synthetic", False) is not False:
             errors.append(f"{prefix} cannot be synthetic")
         if utterance.get("language") != "uzsl" or utterance.get("consentConfirmed") is not True:

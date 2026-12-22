@@ -20,6 +20,8 @@ export interface UzslLandmarkUtterance {
   participantId: string;
   sessionId: string;
   consentConfirmed: true;
+  /** Evaluation-only captures can never enter the training intake. Legacy exports are candidates only. */
+  purpose?: 'collection' | 'research-evaluation';
   source: 'SIGNAL browser landmark recorder';
   boundaryMethod: 'human-marked';
   nominalSampleRateHz: 10;
@@ -53,6 +55,7 @@ export function validateUzslLandmarkDataset(value: unknown): string[] {
   }
 
   const seen = new Set<string>();
+  const firstPurpose = dataset.utterances[0]?.purpose;
   let totalFrames = 0;
   dataset.utterances.forEach((utterance, utteranceIndex) => {
     const prefix = `utterances[${utteranceIndex}]`;
@@ -70,6 +73,10 @@ export function validateUzslLandmarkDataset(value: unknown): string[] {
     if (typeof utterance.participantId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{2,39}$/.test(utterance.participantId)) errors.push(`${prefix}.participantId is required`);
     if (typeof utterance.sessionId !== 'string' || !/^[A-Za-z0-9_-]{3,60}$/.test(utterance.sessionId)) errors.push(`${prefix}.sessionId is required`);
     if (utterance.language !== 'uzsl') errors.push(`${prefix}.language must be uzsl`);
+    if ((utterance.purpose !== undefined && utterance.purpose !== 'collection' &&
+         utterance.purpose !== 'research-evaluation') || utterance.purpose !== firstPurpose) {
+      errors.push(`${prefix} invalid or mixed recording purpose`);
+    }
     if (utterance.consentConfirmed !== true) errors.push(`${prefix}.consentConfirmed must be true`);
     if (utterance.boundaryMethod !== 'human-marked') errors.push(`${prefix}.boundaryMethod must be human-marked`);
     if (!Array.isArray(utterance.frames) || utterance.frames.length < 2) {
@@ -491,6 +498,9 @@ export function generateUzslDatasetReadinessReport(
   );
 
   const blockingReasons: string[] = validateUzslLandmarkDataset(dataset);
+  if (dataset.utterances.some(row => row?.purpose === 'research-evaluation')) {
+    blockingReasons.push('Evaluation-only recordings must never enter training');
+  }
   if (!manifest) blockingReasons.push('A reviewed class manifest is required');
   else {
     if (Object.keys(coverage.classCoverage).some((id) => !targetClassIds.includes(id))) {

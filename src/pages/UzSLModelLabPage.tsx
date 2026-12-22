@@ -1,3 +1,4 @@
+import { ResearchReportPanel } from '../components/ResearchReportPanel';
 import { UzslCoveragePanel } from '../components/UzslCoveragePanel';
 import { Link } from 'react-router-dom';
 import { useMemo, useState } from 'react';
@@ -169,6 +170,7 @@ export function UzSLModelLabPage() {
       </header>
 
       <UzslCoveragePanel />
+      <ResearchReportPanel />
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4">

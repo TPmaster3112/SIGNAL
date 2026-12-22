@@ -108,3 +108,37 @@ test('local self-checks keep top 1, top 3, misses and unusable captures distinct
   }
   assert.throws(() => practice.addTrial(first, 1.5, ids([1, 2, 3]), 1456));
 });
+
+const reports = {};
+new Function('exports', ts.transpileModule(
+  fs.readFileSync(path.join(__dirname, '../src/services/research/report.ts'), 'utf8'),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }
+).outputText)(reports);
+
+test('research viewer rejects changed counts, different models, raw fields and promotion flags', () => {
+  const digest = createHash('sha256').update(JSON.stringify(spec.labels)).digest('hex');
+  const check = value => reports.validateResearchReport(value, spec, digest);
+  const row = {
+    outputIndex:432, word:'Rahmat', participants:1, attempted:2, scored:1, unusable:1,
+    hitsAtOne:0, hitsAtThree:1, precision:null, recall:0, f1:0, topThreeRate:1,
+    firstChoices:[{outputIndex:0, word:spec.labels[0], count:1}],
+  };
+  const report = {
+    schema:'signal.uzsl.research-evaluation', schemaVersion:1, scope:'isolated_research_signs',
+    checkpointSha256:spec.sha256, graphSha256:spec.graphSha256, outputLabelsSha256:digest,
+    reviewSha256:'a'.repeat(64), preprocessingSha256:'b'.repeat(64), workerSha256:'c'.repeat(64),
+    trainingPermitted:false, promotionPermitted:false, participants:1, participantsWithScoredKnownSigns:1,
+    knownScored:1, unusable:1, hitsAtOne:0, hitsAtThree:1, topOneRate:0, topThreeRate:1,
+    participantMeanTopOneRate:0, participantMeanTopThreeRate:1, outsideCatalogScored:0,
+    automaticUnknownRejection:false, outsideCatalogWithSuggestions:0, perClass:{fixture:row},
+  };
+  assert.deepEqual(check(report), []);
+  for (const update of [{checkpointSha256:digest},{knownScored:2},{topOneRate:1},{participants:0},
+                        {trainingPermitted:true},{promotionPermitted:true},{utterances:[]},{perClass:null}]) {
+    assert.ok(check({...report,...update}).length);
+  }
+  for (const update of [{word:'Ona'},{attempted:5},{hitsAtOne:1},{precision:1},{frames:[]},
+                        {participantId:'example'},{firstChoices:[null]}]) {
+    assert.ok(check({...report,perClass:{fixture:{...row,...update}}}).length);
+  }
+});

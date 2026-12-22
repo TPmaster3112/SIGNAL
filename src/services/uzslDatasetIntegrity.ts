@@ -643,6 +643,9 @@ export function buildDatasetIntegrity(
     if (utterance.nominalSampleRateHz !== 10) report.schemaErrors.push(`${prefix} must declare 10 FPS`);
     if (!utterance.sessionId?.trim()) report.schemaErrors.push(`${prefix}.sessionId is required`);
     if (utterance.language !== 'uzsl') report.schemaErrors.push(`${prefix}.language must be uzsl`);
+    if (utterance.purpose !== undefined && utterance.purpose !== 'collection') {
+      report.authorizationErrors.push(`${prefix} recording purpose does not allow training`);
+    }
     if (utterance.consentConfirmed !== true) {
       report.authorizationErrors.push(`${prefix}.consentConfirmed must be true`);
     }

@@ -58,6 +58,9 @@ def check(page, directory, url, python):
     assert start.is_disabled()
     consent = page.get_by_label(re.compile("Участник дал"))
     consent.check()
+    assert not page.evaluate("testTracks.length")
+    assert start.is_disabled() and page.get_by_label("Назначение записи").is_disabled()
+    button("Включить камеру").click()
     start.click()
     page.get_by_text(re.compile(r"Запись активна.*\b[1-9]\d+ кадров")).wait_for()
     button("Завершить").click()
@@ -98,6 +101,60 @@ def check(page, directory, url, python):
     assert "примеров 14" in row and "участников 2" in row
     assert not outbound and not failures, (outbound, failures)
     print("Coverage CLI and Model Lab agree. No raw data accepted by summary viewer or sent over network.")
+
+    page.goto(url + "#/uzsl-research")
+    page.get_by_role("link", name=re.compile("Собрать отдельные записи")).click()
+    page.get_by_role("heading", name="Сбор последовательностей UzSL").wait_for()
+    purpose = page.get_by_label("Назначение записи")
+    assert purpose.input_value() == "research-evaluation"
+    page.locator("main input[type=file]").first.set_input_files(labels)
+    page.get_by_text(re.compile("Словарь для сбора.*52")).wait_for()
+    page.get_by_label("Псевдонимный ID участника").fill("synthetic-eval")
+    page.get_by_label("Класс жеста").select_option("rahmat")
+    consent.check()
+    assert page.evaluate("testTracks.every(t => t.readyState === 'ended')")
+    button("Включить камеру").click()
+    start.click()
+    page.get_by_text(re.compile(r"Запись активна.*\b[1-9]\d+ кадров")).wait_for()
+    button("Завершить").click()
+    button("Выключить камеру").click()
+    separate = download("Проверить и экспортировать landmarks", "synthetic-eval.json")
+    assert json.loads(separate.read_text())["utterances"][0]["purpose"] == "research-evaluation"
+    consent.uncheck()
+    assert purpose.is_disabled()
+    button("Удалить запись").click()
+    assert purpose.is_enabled()
+    blocked = subprocess.run([python, "-m", "training.validate_dataset", separate, labels,
+                              "--coverage", directory / "blocked.json"], cwd=SERVICE, capture_output=True)
+    assert blocked.returncode and b"purpose" in blocked.stderr and not (directory / "blocked.json").exists()
+    pending = directory / "pending.json"
+    subprocess.run([python, "-m", "training.evaluate_research", separate, labels,
+                    "--review-template", pending], cwd=SERVICE, check=True)
+    review = json.loads(pending.read_text())
+    assert review["mappings"]["rahmat"]["textHints"] == [{"word":"Rahmat", "outputIndex":432}]
+    assert review["status"] == "pending" and review["trainingPermitted"] is False
+    assert not outbound and not failures, (outbound, failures)
+    print("Evaluation-only recording reached pending review and was blocked from the training intake.")
+
+    # Arithmetic fixture only. No approved review, real recordings or model results.
+    generated = subprocess.check_output([python, "-c", """
+import json
+from training.evaluate_research import aggregate_report, summarize
+stats = summarize({"fixture_only":432, "control":None}, [
+    ("test-only", "fixture_only", [432, 0, 1]), ("test-only", "control", [0, 1, 2])])
+print(json.dumps(aggregate_report({"workerSha256":"1"*64, "preprocessingSha256":"2"*64}, stats)))
+"""], cwd=SERVICE)
+    page.goto(url + "#/model-lab")
+    viewer = page.get_by_label(re.compile("Результаты · research-report"))
+    viewer.set_input_files(separate)
+    page.get_by_text(re.compile("Нужна согласованная сводка")).wait_for()
+    viewer.set_input_files(dict(name="fixture.json", mimeType="application/json", buffer=generated))
+    page.get_by_text("Проверено в каталоге 1", exact=True).wait_for()
+    page.get_by_label("Фильтр результатов эксперимента").fill("Раҳмат")
+    assert "fixture_only" in page.get_by_role("row").filter(has_text="fixture_only").inner_text()
+    button("Закрыть результаты").click()
+    assert not outbound and not failures
+    print("Python aggregate fixture opened locally, raw export rejected.")
 
 
 if __name__ == "__main__":
