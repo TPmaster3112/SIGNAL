@@ -121,3 +121,72 @@ test('handles one-frame resampling and incompatible DTW inputs safely', () => {
   assert.deepEqual(resampleSequence([], 2), [[], []]);
   assert.equal(dtwDistance([[1, 2]], [[1]]), Infinity);
 });
+
+const { personalFrame } = recognitionModule.exports;
+const shift = (hand, dx, dy) => hand.map(p => ({ ...p, x: p.x + dx, y: p.y + dy }));
+function motion(direction, n = 20) {
+  return Array.from({length: n}, (_, i) => shift(makeHand(), .2, .3 + direction * .35 * i / (n - 1)));
+}
+function pair(variant = false, gap = .35) {
+  return motion(1).map((left, i) => [...left, ...shift(makeHand({mirror:variant}), gap, i / 100)]);
+}
+
+test('personal frames preserve left/right order and discard partial pairs without retaining the pose', () => {
+  const left = {handedness:'Left', landmarks:makeHand()};
+  const right = {handedness:'Right', landmarks:makeHand({mirror:true})};
+  const frame = personalFrame([right, left]);
+  assert.deepEqual(frame, [...left.landmarks, ...right.landmarks]);
+  left.landmarks[0].x = 5;
+  assert.notEqual(frame[0].x, 5);
+  assert.deepEqual(personalFrame([right]), right.landmarks);
+  assert.equal(personalFrame([right, right]), null);
+  assert.equal(personalFrame([]), null);
+  assert.equal(personalFrame([right, {...left, landmarks:left.landmarks.slice(1)}]), null);
+});
+
+test('same hand shape moving in opposite directions is distinguished at different speeds and positions', () => {
+  const trained = [template('down', 'Down', motion(1)), template('up', 'Up', motion(-1))];
+  const live = motion(-1, 15).map(hand => shift(hand, .1, .3));
+  const result = recognizeGesture(live, trained);
+  assert.equal(result.signId, 'up');
+  assert.equal(result.confidence, 'high');
+  assert.equal(evaluateVocabulary(trained).correctSamples, 10);
+});
+
+test('both hand shapes and spacing contribute, independently of absolute location and zoom', () => {
+  const samples = [template('first', 'First', pair()), template('other', 'Other', pair(true)),
+    template('wide', 'Wide', pair(false, .68))];
+  for (const sample of samples) {
+    const live = sample.samples[0].frames.map(frame => frame.map(({x,y,z}) =>
+      ({x:.7*x+.25, y:.7*y-.1, z:.7*z})));
+    const result = recognizeGesture(live,samples);
+    assert.equal(result.signId, sample.id);
+    assert.equal(result.confidence, 'high');
+  }
+  assert.equal(evaluateVocabulary(samples).correctSamples, 15);
+});
+
+test('single and paired templates never silently substitute for each other or pool sample counts', () => {
+  const one = motion(1), two = pair();
+  assert.equal(recognizeGesture(one,[template('pair','Pair',two)]).signId, null);
+  assert.equal(recognizeGesture(two,[template('one','One',one)]).signId, null);
+  const mixed = template('mix', 'Mix', one);
+  mixed.samples[4].frames = two;
+  assert.equal(recognizeGesture(one,[mixed]).signId, null);
+  assert.equal(validateTrainingSample([...one, ...two]).valid, false);
+  assert.equal(recognizeGesture([...one, ...two],[template('one','One',one)]).signId, null);
+  const malformed = pair();
+  malformed.forEach(frame => frame[40].x = NaN);
+  assert.equal(validateTrainingSample(malformed).valid, false);
+  assert.equal(recognizeGesture(malformed,[template('pair','Pair',two)]).signId, null);
+});
+
+test('personal capture, scoring and Talk share bounded configuration including missing storage', () => {
+  const load = recognitionModule.exports.personalConfig;
+  assert.deepEqual(load(), DEFAULT_CONFIG);
+  assert.deepEqual(load(() => '{bad json'), DEFAULT_CONFIG);
+  assert.deepEqual(load(() => '{"minSamples":99, "recognitionThreshold":0.01}'),
+    {...DEFAULT_CONFIG, minSamples:20, threshold:.5});
+  assert.deepEqual(load(() => '{"minSamples":3, "recognitionThreshold":0.85}'),
+    {...DEFAULT_CONFIG, minSamples:3, threshold:.85});
+});

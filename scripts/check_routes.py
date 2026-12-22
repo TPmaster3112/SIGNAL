@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
 ROUTES = {
-    "": "GAPLAR", "talk": "MULOQOT", "learn": "Изучение", "uzsl-research": "Один жест",
+    "my-signs": "Мои жесты", "": "GAPLAR", "talk": "MULOQOT", "learn": "Изучение", "uzsl-research": "Один жест",
     "uzsl-data": "Сбор последовательностей", "model-lab": "Model Lab",
     "collection-tasks": "topshiriqlari", "expansion": "Kengaytirish", "dictionary": "Lug‘at",
 }

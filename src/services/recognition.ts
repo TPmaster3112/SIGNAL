@@ -1,4 +1,4 @@
-import type { Landmark } from './handTracking';
+import type { HandLandmarks, Landmark } from './handTracking';
 
 // Types
 export interface SignTemplate {
@@ -52,16 +52,29 @@ export const DEFAULT_CONFIG: RecognitionConfig = {
   normalizeLength: 30,
 };
 
+export function personalConfig(read = () => localStorage.getItem('signal-settings')): RecognitionConfig {
+  try {
+    const saved = JSON.parse(read() || '{}');
+    return {
+      ...DEFAULT_CONFIG,
+      threshold: Number.isFinite(saved.recognitionThreshold)
+        ? Math.min(.95, Math.max(.5, saved.recognitionThreshold)) : DEFAULT_CONFIG.threshold,
+      minSamples: Number.isFinite(saved.minSamples)
+        ? Math.min(20, Math.max(1, Math.round(saved.minSamples))) : DEFAULT_CONFIG.minSamples,
+    };
+  } catch {
+    return DEFAULT_CONFIG;
+  }
+}
+
 // Landmark indices for key points (wrist + fingertips)
 const KEY_LANDMARKS = [0, 4, 8, 12, 16, 20]; // wrist, thumb tip, index tip, middle tip, ring tip, pinky tip
 
 function isValidLandmarkFrame(frame: unknown): frame is Landmark[] {
   return (
     Array.isArray(frame) &&
-    frame.length >= 21 &&
-    frame
-      .slice(0, 21)
-      .every(
+    (frame.length === 21 || frame.length === 42) &&
+    frame.every(
         (point) =>
           !!point &&
           Number.isFinite(point.x) &&
@@ -72,8 +85,23 @@ function isValidLandmarkFrame(frame: unknown): frame is Landmark[] {
   );
 }
 
+/** Personal templates only. Never persist the full pose, face or camera frame. */
+export function personalFrame(hands: readonly HandLandmarks[]): Landmark[] | null {
+  if (hands.length !== 1 && hands.length !== 2) return null;
+  if (hands.some(hand => hand.landmarks.length !== 21 || !isValidLandmarkFrame(hand.landmarks))) return null;
+  if (hands.length === 2 && hands[0].handedness === hands[1].handedness) return null;
+  const ordered = hands.length === 2 && hands[0].handedness === 'Right' ? [hands[1], hands[0]] : hands;
+  return ordered.flatMap(hand => hand.landmarks.map(({ x, y, z }) => ({ x, y, z })));
+}
+
+function usableSequence(frames: Landmark[][]) {
+  if (!Array.isArray(frames)) return [];
+  const usable = frames.filter(isValidLandmarkFrame);
+  return usable.every(frame => frame.length === usable[0].length) ? usable : [];
+}
+
 /**
- * Normalize landmarks to be translation, scale, and rotation invariant
+ * Normalize the hand shape for translation and scale, preserving orientation.
  * Uses wrist as origin, normalizes by hand size (distance from wrist to middle finger MCP)
  */
 export function normalizeLandmarks(landmarks: Landmark[]): Landmark[] {
@@ -158,6 +186,33 @@ export function extractFeatures(landmarks: Landmark[]): number[] {
   }
 
   return features;
+}
+
+// Wrist-relative finger features alone erase the motion of the entire hand.
+// Keep motion in palm units and retain the distance and direction between wrists.
+// MediaPipe reports hand depth relative to each wrist, so compare wrists in 2D only.
+function sequenceFeatures(frames: Landmark[][]): number[][] {
+  const paired = frames[0].length === 42;
+  const offsets = paired ? [0, 21] : [0];
+  const spans = frames.flatMap(frame => offsets.map(offset => {
+    const wrist = frame[offset], palm = frame[offset + 9];
+    return Math.hypot(palm.x - wrist.x, palm.y - wrist.y, palm.z - wrist.z);
+  })).sort((a, b) => a - b);
+  const scale = spans[Math.floor(spans.length / 2)] || 1;
+  return frames.map(frame => {
+    const features = [];
+    for (const offset of offsets) {
+      const wrist = frame[offset], origin = frames[0][offset];
+      features.push(...extractFeatures(frame.slice(offset, offset + 21)),
+        (wrist.x - origin.x) / scale, (wrist.y - origin.y) / scale);
+    }
+    if (paired) {
+      features.push((frame[21].x - frame[0].x) / scale, (frame[21].y - frame[0].y) / scale);
+      // Keep distances on a similar scale to a single-hand recording.
+      return features.map(value => value * Math.SQRT1_2);
+    }
+    return features;
+  });
 }
 
 /**
@@ -290,7 +345,7 @@ export function recognizeGesture(
       ? config.maxFrames
       : DEFAULT_CONFIG.maxFrames;
 
-  const usableLiveFrames = Array.isArray(liveFrames) ? liveFrames.filter(isValidLandmarkFrame) : [];
+  const usableLiveFrames = usableSequence(liveFrames);
   if (usableLiveFrames.length < 3) {
     return {
       signId: null,
@@ -314,11 +369,15 @@ export function recognizeGesture(
   }
 
   // Extract features from live frames
-  const liveFeatures = usableLiveFrames.slice(-maxFrames).map(extractFeatures);
+  const liveFeatures = sequenceFeatures(usableLiveFrames.slice(-maxFrames));
   const resampledLive = resampleSequence(liveFeatures, normalizeLength);
 
   // Check if any sign has enough samples
-  const validTemplates = templates.filter((t) => t.samples.length >= minSamples);
+  const validTemplates = templates.map(template => ({
+    ...template,
+    samples: template.samples.map(sample => usableSequence(sample.frames))
+      .filter(frames => frames.length >= 3 && frames[0].length === usableLiveFrames[0].length),
+  })).filter(template => template.samples.length >= minSamples);
   if (validTemplates.length === 0) {
     return {
       signId: null,
@@ -337,9 +396,7 @@ export function recognizeGesture(
     let bestDistance = Infinity;
 
     for (const sample of template.samples) {
-      if (!Array.isArray(sample.frames) || sample.frames.filter(isValidLandmarkFrame).length < 3)
-        continue;
-      const sampleFeatures = sample.frames.filter(isValidLandmarkFrame).map(extractFeatures);
+      const sampleFeatures = sequenceFeatures(sample);
       const resampledSample = resampleSequence(sampleFeatures, normalizeLength);
       const distance = dtwDistance(resampledLive, resampledSample);
       bestDistance = Math.min(bestDistance, distance);
@@ -415,7 +472,7 @@ export function evaluateVocabulary(
     .map((template) => ({
       ...template,
       samples: template.samples.filter(
-        (sample) => sample.frames.filter(isValidLandmarkFrame).length >= 3
+        (sample) => usableSequence(sample.frames).length >= 3
       ),
     }))
     .filter((template) => template.samples.length >= 2);
@@ -490,6 +547,8 @@ export function validateTrainingSample(frames: Landmark[][]): { valid: boolean; 
 
   if (malformedFrames > frames.length * 0.3)
     issues.push('Invalid landmark data in too many frames');
+  if (new Set(frames.filter(isValidLandmarkFrame).map(frame => frame.length)).size > 1)
+    issues.push('Use the same number of hands for the entire example');
 
   const visibilityRatio = visibleFrames / frames.length;
   if (visibilityRatio < 0.7) {

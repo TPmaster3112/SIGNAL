@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useMemo, useEffect, useRef, useState, useCallback } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { cameraService } from '../services/camera';
 import type { CameraDevice } from '../services/camera';
 import { handTrackingService } from '../services/handTracking';
@@ -7,7 +7,7 @@ import type { HandTrackingResult } from '../services/handTracking';
 import type { Landmark } from '../services/handTracking';
 import { getSpeechLanguageOptions, speechService } from '../services/speech';
 import { useSignStore } from '../store/signStore';
-import { recognizeGesture, LandmarkSequence, DEFAULT_CONFIG } from '../services/recognition';
+import { buildSignTemplates, personalFrame, recognizeGesture, personalConfig } from '../services/recognition';
 import { showSuccess, showError, showInfo } from '../components/Toaster';
 import { PERSONAL_LANGUAGE_CODE, SIGN_LANGUAGES } from '../data/signLanguages';
 import { uzslDisplayName, type UzslPrediction } from '../services/uzslInference';
@@ -46,12 +46,14 @@ export function TalkPage() {
   const [recordingFrames, setRecordingFrames] = useState<Landmark[][]>([]);
   const [isRecordingGesture, setIsRecordingGesture] = useState(false);
   const [gestureBuffer, setGestureBuffer] = useState<Landmark[][]>([]);
-  const gestureBufferRef = useRef<number>(0);
-  const [lastRecognitionTime, setLastRecognitionTime] = useState<number | null>(null);
-  const [recognitionConfig, setRecognitionConfig] = useState(DEFAULT_CONFIG);
+  const lastPersonalFrame = useRef({ time: -Infinity, side: '' });
+  const pendingPersonal = useRef<number | null>(null);
+  const [personalCamera, setPersonalCamera] = useState(false);
+  const [recognitionConfig] = useState(personalConfig);
   const [trackingSnapshot, setTrackingSnapshot] = useState<HandTrackingResult | null>(null);
   const [speechSnapshot, setSpeechSnapshot] = useState(speechService.getState());
-  const [activeLanguageCode, setActiveLanguageCode] = useState('uzsl');
+  const location = useLocation();
+  const [activeLanguageCode, setActiveLanguageCode] = useState(location.state?.personal === true ? 'all' : 'uzsl');
   const [mirrorPreview, setMirrorPreview] = useState(() => {
     try {
       return localStorage.getItem('signal-camera-mirror') === 'true';
@@ -78,6 +80,7 @@ export function TalkPage() {
 
   const loadedModelRef = useRef<LoadedModel>();
   const [pretrainedModelId, setPretrainedModelId] = useState<string | null>(() => {
+    if (location.state?.personal === true) return null;
     try {
       return localStorage.getItem('signal-pretrained-model');
     } catch {
@@ -108,7 +111,7 @@ export function TalkPage() {
   }, []);
   const session = useUzslSession(observeUzsl);
   const { state: uzslModelState, sendFrame } = session;
-  const cameraRequested = activeLanguageCode !== 'uzsl' || session.mode === 'server' ||
+  const cameraRequested = activeLanguageCode !== 'uzsl' ? personalCamera : session.mode === 'server' ||
     (session.mode === 'browser' && uzslModelState === 'ready');
 
   useEffect(() => {
@@ -323,73 +326,38 @@ export function TalkPage() {
     };
   }, [pretrainedModelState, pretrainedModelId, trackingSnapshot]);
 
-  // Load recognition settings
-  useEffect(() => {
-    const stored = localStorage.getItem('signal-settings');
-    if (stored) {
-      try {
-        const parsed = JSON.parse(stored);
-        setRecognitionConfig((prev) => ({
-          ...prev,
-          threshold: parsed.recognitionThreshold ?? 0.7,
-          minSamples: parsed.minSamples ?? 5,
-        }));
-      } catch {}
-    }
-  }, []);
-
   // Build templates from signs
-  const activeSigns =
-    activeLanguageCode === 'all'
-      ? signs
-      : signs.filter(
-          (sign) => (sign.languageCode || PERSONAL_LANGUAGE_CODE) === activeLanguageCode
-        );
-  const templates = activeSigns.map((sign) => ({
-    id: sign.id,
-    label: sign.label,
-    meaning: sign.meaning,
-    samples: sign.samples.map((s) => ({
-      frames: s.landmarks,
-      duration: s.duration,
-      timestamp: s.timestamp,
-    })),
-  }));
+  const activeSigns = useMemo(() => activeLanguageCode === 'uzsl' ? [] :
+    activeLanguageCode === 'all' ? signs :
+      signs.filter(sign => (sign.languageCode || PERSONAL_LANGUAGE_CODE) === activeLanguageCode),
+    [signs, activeLanguageCode]);
+  const templates = useMemo(() => buildSignTemplates(activeSigns), [activeSigns]);
   const trainedTemplateCount = templates.filter(
     (template) => template.samples.length >= recognitionConfig.minSamples
   ).length;
 
-  // Gesture detection - accumulate frames when hand is present
   useEffect(() => {
-    if (trackingSnapshot && trackingSnapshot.hands.length > 0) {
-      const landmarks = trackingSnapshot.hands[0].landmarks;
-      setGestureBuffer((prev) => {
-        const next = [...prev, landmarks];
-        // Keep last 60 frames (~2 seconds at 30fps)
-        return next.slice(-60);
-      })
-      // Automatic recognition after 1 second of stable gesture
-      if (gestureBuffer.length >= 10 && lastRecognitionTime === null) {
-        const now = Date.now();
-        if (gestureBufferRef.current === 0 || now - gestureBufferRef.current > 1000) {
-          performRecognition(gestureBuffer);
-          gestureBufferRef.current = now;
-          setLastRecognitionTime(now);
-        }
-      }
-    } else {
-      // Hand lost - reset recognition timer
-      setLastRecognitionTime(null);
-      if (gestureBuffer.length >= 10 && trainedTemplateCount > 0 && !isProcessing) {
-        performRecognition(gestureBuffer);
-      }
-      setGestureBuffer([]);
-    }
-  }, [trackingSnapshot]);
+    if (!personalCamera) return;
+    const hide = () => { if (document.hidden) setPersonalCamera(false); };
+    document.addEventListener('visibilitychange', hide);
+    return () => document.removeEventListener('visibilitychange', hide);
+  }, [personalCamera]);
+
+  useEffect(() => {
+    setGestureBuffer([]);
+    setIsProcessing(false);
+    setRecognitionResult(null);
+    lastPersonalFrame.current = { time: -Infinity, side: '' };
+    return () => {
+      if (pendingPersonal.current !== null) cancelAnimationFrame(pendingPersonal.current);
+      pendingPersonal.current = null;
+    };
+  }, [activeLanguageCode, pretrainedModelId, personalCamera, cameraActive]);
 
   const performRecognition = useCallback(
     (frames: Landmark[][]) => {
-      if (frames.length < 5) return;
+      if (frames.length < 5 || !personalCamera || !cameraActive || pretrainedModelId ||
+          activeLanguageCode === 'uzsl' || pendingPersonal.current !== null) return;
       if (templates.length === 0) {
         setRecognitionResult({
           text: '',
@@ -403,7 +371,8 @@ export function TalkPage() {
       setIsProcessing(true);
 
       // Use requestAnimationFrame to not block UI
-      requestAnimationFrame(() => {
+      pendingPersonal.current = requestAnimationFrame(() => {
+        pendingPersonal.current = null;
         const result = recognizeGesture(frames, templates, recognitionConfig);
         const meaning = result.meaning.startsWith('Need ')
           ? `Tanish uchun har bir imoga kamida ${recognitionConfig.minSamples} ta namuna kerak.`
@@ -421,8 +390,29 @@ export function TalkPage() {
         setIsProcessing(false);
       });
     },
-    [templates, recognitionConfig]
+    [templates, recognitionConfig, personalCamera, cameraActive, pretrainedModelId, activeLanguageCode]
   );
+
+  // Personal recordings use at most 10 fresh samples per second. Do not mix
+  // hand counts, switch wrists in flight, or override a candidate awaiting confirmation.
+  useEffect(() => {
+    if (!personalCamera || !cameraActive || activeLanguageCode === 'uzsl' || pretrainedModelId ||
+        !trackingSnapshot || document.hidden || isProcessing || recognitionResult || !trainedTemplateCount) return;
+    const { timestamp, hands } = trackingSnapshot;
+    const last = lastPersonalFrame.current;
+    if (timestamp - last.time < 100) return;
+    const frame = personalFrame(hands);
+    const side = frame ? (frame.length === 42 ? 'both' : hands[0].handedness) : '';
+    lastPersonalFrame.current = { time: timestamp, side };
+    if (!frame) {
+      if (gestureBuffer.length >= 8) performRecognition(gestureBuffer);
+      if (gestureBuffer.length) setGestureBuffer([]);
+      return;
+    }
+    const next = side === last.side && timestamp - last.time < 500 ? [...gestureBuffer, frame] : [frame];
+    setGestureBuffer(next);
+    if (next.length === 30) performRecognition(next);
+  }, [trackingSnapshot]);
 
   // Handle camera device change
   const handleDeviceChange = async (deviceId: string) => {
@@ -446,7 +436,7 @@ export function TalkPage() {
       templates.length === 0 ||
       !templates.some((template) => template.samples.length >= recognitionConfig.minSamples)
     ) {
-      showInfo('Avval Imolarim bo‘limida shu til uchun imo yarating va kamida 5 ta namuna yozing.');
+      showInfo(`Avval Imolarim bo‘limida shu til uchun imo yarating va kamida ${recognitionConfig.minSamples} ta namuna yozing.`);
       return;
     }
     if (gestureBuffer.length < 5) {
@@ -598,6 +588,7 @@ export function TalkPage() {
                   onChange={(event) => {
                     const next = event.target.value;
                     session.stop();
+                    setPersonalCamera(false);
                     setActiveLanguageCode(next);
                     try {
                       localStorage.setItem('signal-active-sign-language', next);
@@ -619,7 +610,7 @@ export function TalkPage() {
                     </option>
                   ))}
                 </select>
-                <span className="text-micro">{activeSigns.length} saved</span>
+                {activeLanguageCode !== 'uzsl' && <span className="text-micro">{activeSigns.length} ta saqlangan</span>}
               </label>
               {availablePretrainedModels.length > 0 && (
                 <label className="flex flex-wrap items-center gap-2 min-w-0 max-w-full sm:ml-4 sm:border-l sm:border-white/15 sm:pl-4">
@@ -709,7 +700,14 @@ export function TalkPage() {
           </div>
         </div>
 
-        {activeLanguageCode === 'uzsl' && <UzslSessionControls session={session} />}
+        {activeLanguageCode === 'uzsl' ? <UzslSessionControls session={session} /> :
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="max-w-xl text-sm text-white/75">{pretrainedModelId ? 'Tanlangan model' :
+              'Shaxsiy lug‘at · Imoni bir yoki ikki qo‘l bilan ko‘rsating. Tugatgach qo‘llarni kadrdan chiqaring.'}</p>
+            <button className="btn btn-accent" onClick={() => setPersonalCamera(value => !value)}>
+              {personalCamera ? 'Kamerani o‘chirish' : 'Kamerani yoqish'}
+            </button>
+          </div>}
         {/* Camera Preview */}
         <div className="relative camera-preview talk-camera-preview flex-shrink-0" hidden={!cameraRequested}
           style={cameraRequested ? undefined : { display: 'none' }}>
@@ -803,8 +801,10 @@ export function TalkPage() {
               {trackingStatus.label === 'Kuzatyapti' && (
                 <>
                   <span>FPS: {handTrackingService.getState().fps}</span>
-                  <span>Buffer: {gestureBuffer.length} frames</span>
-                  <span>Ready: {trainedTemplateCount}</span>
+                  {personalCamera && !pretrainedModelId && <>
+                    <span>Kadrlar · {gestureBuffer.length}</span>
+                    <span>Tayyor · {trainedTemplateCount}</span>
+                  </>}
                 </>
               )}
             </div>
@@ -1069,7 +1069,7 @@ export function TalkPage() {
       </section>
 
       {/* Recognition Result - Inline with camera section for better UX */}
-      {recognitionResult && (
+      {activeLanguageCode !== 'uzsl' && recognitionResult && (
         <section
           className={`card border-l-4 ${recognitionResult.confidence === 'high' ? 'border-lime' : recognitionResult.confidence === 'low' ? 'border-yellow-400' : 'border-pink'} animate-slide-up`}
           aria-labelledby="recognition-heading"

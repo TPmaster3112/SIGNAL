@@ -93,7 +93,8 @@ export function isValidBackupPayload(value: unknown): value is SignalBackup {
           Array.isArray(sample.landmarks) &&
           sample.landmarks.length >= 5 &&
           sample.landmarks.every(
-            (frame: any) => Array.isArray(frame) && frame.length >= 21 && frame.every(isPoint)
+            (frame: any) => Array.isArray(frame) && (frame.length === 21 || frame.length === 42) &&
+              frame.length === sign.samples[0].landmarks[0].length && frame.every(isPoint)
           )
       )
   );

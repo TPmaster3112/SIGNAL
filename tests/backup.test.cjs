@@ -63,3 +63,17 @@ test('rejects malformed landmark data and malformed phrase payloads', () => {
   badPhrases.quickPhrases = JSON.stringify({ greetings: { phrases: [{ text: 'Missing id' }] } });
   assert.equal(isValidBackupPayload(badPhrases), false);
 });
+
+test('paired-hand local backups preserve both hands but reject incomplete or mixed widths', () => {
+  const backup = validBackup();
+  const sample = backup.signs[0].samples[0];
+  sample.landmarks = sample.landmarks.map(points => [...points, ...points]);
+  assert.equal(isValidBackupPayload(backup), true);
+  sample.landmarks[2].pop();
+  assert.equal(isValidBackupPayload(backup), false);
+  sample.landmarks[2].length = 21;
+  assert.equal(isValidBackupPayload(backup), false);
+  sample.landmarks = sample.landmarks.map(points => points.slice(0, 21));
+  backup.signs[0].samples.push({...sample, id:'pair', landmarks:sample.landmarks.map(points=>[...points,...points])});
+  assert.equal(isValidBackupPayload(backup), false);
+});
