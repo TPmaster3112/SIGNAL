@@ -1,13 +1,6 @@
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
-const ts = require('typescript');
-const api = {};
-const code = readFileSync(path.join(__dirname, '../src/services/uzslClip.ts'), 'utf8');
-new Function('exports', ts.transpileModule(code, {
-  compilerOptions: { module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2020 }
-}).outputText)(api);
+const api = require('../scripts/load_clip.cjs');
 
 function makeClip(length=8) {
   return Array.from({ length }, (_, i) => {
@@ -77,4 +70,23 @@ test('a face reference must reach the model after timestamp resampling and float
   assert.throws(() => api.clipWindow(frames), /лица/);
   frames.at(-1).landmarks[52] = .3;
   assert.equal(api.clipWindow(frames).at(-1662+52),Math.fround(.3));
+});
+
+test('depth alone never counts as a visible hand in a local clip or its summary', () => {
+  const frames=makeClip();
+  for(const {landmarks} of frames) {
+    landmarks.fill(0,1536);
+    landmarks[1538]=.3;
+    landmarks[1661]=.5;
+    landmarks[1599]=1e-70;
+  }
+  assert.throws(()=>api.clipWindow(frames),/руки/);
+  for(const {landmarks} of frames)landmarks[1660]=.4;
+  assert.equal(api.clipStats(frames).visible,8);
+  assert.equal(api.clipWindow(frames).length,32*1662);
+});
+
+test('no frames after countdown produce a useful error before reading timestamps',()=>{
+  assert.throws(()=>api.clipStats([]),/8.*кадр/);
+  assert.throws(()=>api.clipStats(makeClip(7)),/8.*кадр/);
 });

@@ -3,12 +3,12 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { TimedGestureRecorder } from '../components/TimedGestureRecorder';
 import spec from '../data/uzslBaseline.json';
 import { openBaselineGraph } from '../services/uzslBrowserModel';
-import { clipSuggestions, clipWindow, type ClipFrame } from '../services/uzslClip';
+import { clipStats, clipSuggestions, clipWindow, type ClipFrame } from '../services/uzslClip';
 import { useRemoteClip } from '../hooks/useRemoteClip';
 import { UZSL_SERVER, uzslDisplayName } from '../services/uzslInference';
 
 type Model = Awaited<ReturnType<typeof openBaselineGraph>>;
-type ClipStats = { count: number; duration: number; visible: number };
+type ClipStats = ReturnType<typeof clipStats>;
 type Result = ClipStats & { ids: number[] };
 
 export default function UzSLClipPage() {
@@ -60,11 +60,7 @@ export default function UzSLClipPage() {
   }
 
   async function classify(frames: ClipFrame[]) {
-    const count = frames.length;
-    const stats = {
-      count, duration: frames[count - 1].timestampMs - frames[0].timestampMs,
-      visible: frames.filter(f => f.landmarks.slice(1536).some(Boolean)).length,
-    };
+    const stats = clipStats(frames);
     if (phase === 'ready') {
       remote.prepare(frames);
       setPending(stats);

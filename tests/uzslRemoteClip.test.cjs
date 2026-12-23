@@ -18,7 +18,7 @@ function load(name, imports = {}, fetch = () => { throw new Error('Unexpected ne
 const api = fetch => load('uzslRemoteClip', {
   '../data/uzslClipLayout.json': {default:layout},
   './uzslInference': load('uzslInference'),
-  './uzslClip': load('uzslClip'),
+  './uzslClip': require('../scripts/load_clip.cjs'),
 }, fetch);
 const info = {
   format:layout.format, layoutSha256:layout.layoutSha256, modelKey:'a'.repeat(64),

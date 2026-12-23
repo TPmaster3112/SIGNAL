@@ -62,7 +62,8 @@ def check(page, args):
                 record.fulfill(response=response)
             return
         if parts.path.endswith("/holistic.js"):
-            record.fulfill(content_type="application/javascript", body=TRACKER)
+            tracker = TRACKER.replace("const hand =", "if (window.pauseOutput) return; const hand =")
+            record.fulfill(content_type="application/javascript", body=tracker)
         elif parts.path.endswith("/best_model.pth"):
             record.fulfill(path=args.weights, headers=headers)
         elif request.url.startswith(origin + "/") and request.method == "GET":
@@ -112,6 +113,14 @@ def check(page, args):
     condition = "normal"
     connect()
     page.get_by_text("Классов на сервере · 50", exact=True).wait_for()
+    button("Включить камеру").click()
+    button("Проверить по таймеру").click()
+    page.evaluate("window.pauseOutput=true")
+    page.get_by_text("Нужно хотя бы 8 кадров", exact=False).wait_for()
+    page.wait_for_function("testTracks.every(t => t.readyState === 'ended')")
+    assert not submit.count() and not posts and not choices.count()
+    page.evaluate("window.pauseOutput=false")
+    print("No frames after countdown produced recovery guidance without a send or stale suggestions.")
     capture()
     button("Удалить без отправки").click()
     assert not posts and not choices.count()

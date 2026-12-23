@@ -458,3 +458,15 @@ test('switching during a warm send reuses a responsive graph but never waits ind
     assert.equal(timers.size,0);
   }
 });
+
+test('hand detection rejects depth-only coordinates before composing the vector',async()=>{
+  const {tracker,next,notify,pending}=environment();
+  await tracker.start({readyState:3});
+  next();
+  notify({rightHandLandmarks:hand(.2).map(p=>({...p,x:0,y:1e-70}))});
+  const {result}=tracker.getState();
+  assert.equal(result.hands.length,0);
+  assert.ok(result.signVector.slice(1536).every(v=>v===0));
+  pending.at(-1).resolve();
+  tracker.stop();
+});

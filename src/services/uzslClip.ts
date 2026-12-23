@@ -1,13 +1,24 @@
-/** An explicitly delimited, on-device clip. Never feeds the streaming hand-loss counter. */
+import { handSlotCount } from './uzslLandmarkDataset';
+
+/** An explicitly delimited clip. Never feeds the streaming hand-loss counter. */
 export type ClipFrame = { timestampMs: number; landmarks: number[] };
 const WIDTH = 1662;
 const SIZE = 32;
 
+export function clipStats(frames: readonly ClipFrame[]) {
+  const count = frames.length;
+  if (count < 8) throw new Error('Нужно хотя бы 8 кадров. Повторите жест или снизьте разрешение в настройках камеры.');
+  if (count > 300) throw new Error('Для жеста нужно не больше 300 кадров.');
+  return {
+    count, duration: frames[count - 1].timestampMs - frames[0].timestampMs,
+    visible: frames.filter(frame => handSlotCount(frame.landmarks) > 0).length,
+  };
+}
+
 /** Mirror training.data.extract_examples before the unchanged 32 × 708 preprocessing. */
 export function clipWindow(frames: readonly ClipFrame[]): Float32Array {
-  if (frames.length < 8 || frames.length > 300) throw new Error('Для жеста нужно от 8 до 300 кадров.');
+  const { visible } = clipStats(frames);
   let last = -Infinity;
-  let hands = 0;
   for (const {timestampMs, landmarks} of frames) {
     if (!Number.isSafeInteger(timestampMs) || timestampMs < 0 || timestampMs - last < 100)
       throw new Error('Неверное время кадра.');
@@ -16,9 +27,8 @@ export function clipWindow(frames: readonly ClipFrame[]): Float32Array {
     for (const n of landmarks) {
       if (!Number.isFinite(n) || !Number.isFinite(Math.fround(n))) throw new Error('Неверные координаты кадра.');
     }
-    if (landmarks.slice(1536).some(v => Math.fround(v) !== 0)) hands++;
   }
-  if (hands < 8 || hands < frames.length * .75)
+  if (visible < 8 || visible < frames.length * .75)
     throw new Error('Покажите руки в кадре на протяжении всего жеста.');
 
   const out = new Float32Array(SIZE * WIDTH);

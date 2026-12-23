@@ -330,3 +330,15 @@ def test_invalid_if_sampling_removes_the_last_face_reference():
     assert "landmark 17" in " ".join(validate_inputs(data, baseline(), require_coverage=False))
     row["frames"][10]["landmarks"][52] = .3
     assert not validate_inputs(data, baseline(), require_coverage=False)
+
+
+def test_depth_without_xy_cannot_count_toward_hand_visibility():
+    from .dataset_integrity import hand_slot_count
+    data = make_dataset()
+    vector = data["utterances"][0]["frames"][0]["landmarks"]
+    vector[1536:] = [0, 1e-70, 0.5] * 42
+    assert hand_slot_count(vector) == 0
+    assert "handCount conflicts" in " ".join(validate_inputs(data, make_manifest()))
+    vector[1597], vector[1599] = .2, .1
+    assert hand_slot_count(vector) == 2
+    assert not validate_inputs(data, make_manifest())

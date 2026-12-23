@@ -42,8 +42,8 @@ function readHand(value: unknown): Landmark[] | undefined {
   for (const point of value) {
     for (const coord of [point?.x, point?.y, point?.z]) {
       if (!Number.isFinite(coord) || Math.abs(coord) > 3.4e38) return;
-      if (Math.fround(coord) !== 0) seen = true;
     }
+    if (Math.fround(point.x) !== 0 || Math.fround(point.y) !== 0) seen = true;
   }
   return seen ? value : undefined;
 }

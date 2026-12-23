@@ -28,7 +28,14 @@ export function hasSampledFaceReference(frames: readonly UzslLandmarkFrame[]): b
 }
 
 export function handSlotCount(values: number[]): number {
-  return Number(values.slice(1536,1599).some(present)) + Number(values.slice(1599,1662).some(present));
+  // Each hand has 21 XYZ triples. The baseline and compact clip only see XY.
+  const visible = (start: number) => {
+    for (let i = start; i < start + 63; i += 3) {
+      if (present(values[i]) || present(values[i + 1])) return true;
+    }
+    return false;
+  };
+  return Number(visible(1536)) + Number(visible(1599));
 }
 
 export const MISSING_FACE_REFERENCE = 'Не виден ориентир лица. Держите лицо и руки в кадре во время жеста.';

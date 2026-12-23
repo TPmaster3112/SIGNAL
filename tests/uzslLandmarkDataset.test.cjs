@@ -255,3 +255,15 @@ test('long or irregularly spaced signs cannot lose their entire reference during
   item.frames[10].landmarks[52]=.3;
   assert.deepEqual(validateUzslLandmarkDataset(data),[]);
 });
+
+test('hand counts follow x/y used by the recognizer, without depth or float32 underflow',()=>{
+  const data=fixture();
+  const v=data.utterances[0].frames[0].landmarks;
+  v.fill(0,1536);
+  v[1538]=.2;v[1598]=.2;v[1601]=.6;v[1661]=.3;v[1660]=1e-70;
+  assert.equal(loaded.exports.handSlotCount(v),0);
+  assert.match(validateUzslLandmarkDataset(data).join(' '),/handCount conflicts/);
+  v[1597]=.2;v[1599]=.3;
+  assert.equal(loaded.exports.handSlotCount(v),2);
+  assert.deepEqual(validateUzslLandmarkDataset(data),[]);
+});

@@ -1,13 +1,8 @@
 // Geometry check using generated probes from tools.verify_clip, without camera or network.
 const fs = require('node:fs');
 const path = require('node:path');
-const ts = require('typescript');
+const api = require('../../scripts/load_clip.cjs');
 const [directory, ...lengths] = process.argv.slice(2);
-const api = {};
-const source = path.join(__dirname, '../../src/services/uzslClip.ts');
-new Function('exports', ts.transpileModule(fs.readFileSync(source, 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
-}).outputText)(api);
 const windows = lengths.map(value => {
   const length = Number(value);
   if (!Number.isInteger(length) || length < 8 || length > 300) throw new Error('Invalid probe length');

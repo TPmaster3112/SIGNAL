@@ -100,7 +100,9 @@ def has_sampled_face_reference(frames):
 
 
 def hand_slot_count(landmarks):
-    return sum(any(_visible_coordinate(v) for v in landmarks[start:start+63]) for start in (1536, 1599))
+    # Each slot holds 21 XYZ triples. Depth cannot make a missing XY hand visible.
+    return sum(any(_visible_coordinate(landmarks[i]) or _visible_coordinate(landmarks[i+1])
+                   for i in range(start, start + 63, 3)) for start in (1536, 1599))
 
 
 def _sha256_text(text: str) -> str:
