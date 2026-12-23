@@ -25,6 +25,7 @@ RAW_LANDMARK_VECTOR_SIZE = 1662
 MIN_SIGN_FRAMES = 8
 MIN_HAND_VISIBILITY_RATIO = 0.75
 LANDMARK_QUANTIZATION = 1_000_000
+INPUT_HASH_FIELDS = ("sampleXYSha256", "sampleModelInputSha256")
 
 DEFAULT_PREPROCESSING = {
     "schemaVersion": "mediapipe-holistic-1662-to-32x708-v1",
@@ -1348,6 +1349,16 @@ def verify_dataset_integrity_manifest(value: Any) -> list[str]:
     if not isinstance(hashes, dict):
         errors.append("contentHashes is required")
     else:
+        # Offline intake adds both maps together. Earlier manifests and browser
+        # fixtures have neither. Every listed sign must have its own digest.
+        if any(field in hashes for field in INPUT_HASH_FIELDS):
+            for field in INPUT_HASH_FIELDS:
+                index = hashes.get(field)
+                if (not isinstance(index, dict) or set(index) != seen_sample_ids
+                        or any(not isinstance(d, str) or len(d) != 64
+                               or any(c not in "0123456789abcdef" for c in d) for d in index.values())
+                        or len(set(index.values())) != len(index)):
+                    errors.append(f"contentHashes.{field} requires a unique digest for every sample")
         for field in ("datasetSha256", "classManifestSha256"):
             digest = str(hashes.get(field) or "")
             if len(digest) != 64 or any(c not in "0123456789abcdefABCDEF" for c in digest):

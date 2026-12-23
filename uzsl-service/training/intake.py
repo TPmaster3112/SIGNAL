@@ -17,6 +17,7 @@ from .dataset_integrity import (
     build_identity_class_manifest, verify_dataset_integrity_manifest,
 )
 from .pipeline_v5 import canonical_json_hash
+from .sign_inputs import sign_input_hashes
 from .split_history import SplitHistory, add_history_argument, read_history, valid_review_code as _code
 
 MIN_SAMPLES = 15
@@ -64,7 +65,7 @@ def identity_for(classes):
     return identity
 
 
-def read_exports(path: Path, classes, *, research_evaluation=False):
+def read_exports(path: Path, classes, *, research_evaluation=False, history=None):
     """One file per tab export. Enforce the per-tab limit before merging."""
     files = sorted(path.glob("*.json")) if path.is_dir() else [path]
     _require(files, "No JSON exports found")
@@ -77,6 +78,8 @@ def read_exports(path: Path, classes, *, research_evaluation=False):
         _require(sum(len(u["frames"]) for u in rows) <= MAX_TAB_FRAMES, "Export exceeds 600 frames per tab")
         records.extend(rows)
     _unique_samples(records)
+    if not research_evaluation:
+        sign_input_hashes(records, history=history)
     records.sort(key=lambda row: row["id"])
     return {"schema": "signal.uzsl.landmarks", "schemaVersion": 1,
             "vectorSize": 1662, "utterances": records}
@@ -236,6 +239,9 @@ def authorize(dataset, classes, review, seed, *, history=None):
     identity = identity_for(classes)
     _check(validate_inputs(dataset, classes, require_coverage=False))
     _unique_samples(dataset["utterances"])
+    dataset_id = review.get("datasetId") if isinstance(review, dict) else None
+    inputs = sign_input_hashes(dataset["utterances"], dataset_id=dataset_id if _code(dataset_id) else None,
+                               history=history)
     template = review_template(dataset, classes, seed, history=history)
     check_review(review, template)
     history.require_next(review["datasetId"], review["datasetVersion"])
@@ -267,6 +273,7 @@ def authorize(dataset, classes, review, seed, *, history=None):
     # The canonical cross-language payload quantizes landmarks. Also bind exact input
     # values and every review field through the independent full-precision review digest.
     del manifest["manifestSha256"]
+    manifest["contentHashes"].update(inputs)
     manifest["splitPlan"] = template["splitPlan"]
     manifest["reviewSha256"] = canonical_json_hash(review)
     manifest["manifestSha256"] = canonical_json_hash(manifest)

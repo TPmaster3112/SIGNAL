@@ -532,3 +532,27 @@ test('integrity requires a real face reference channel and matching hand slots f
     assert.match(result.errors.join(' '), /landmark 17|handCount conflicts/);
   }
 });
+
+test('private classifier input digests must be paired, unique and cover the exact sign IDs',()=>{
+  const base=integrity.buildDatasetIntegrity(makeSyntheticInput()).manifest;
+  const [a,b]=base.authorizedSampleIds;
+  for(const key of ['sampleXYSha256','sampleModelInputSha256']){
+    base.contentHashes[key]=Object.fromEntries(base.authorizedSampleIds.map(id=>[id,integrity.hashCanonicalObject([key,id])]));
+  }
+  for(const change of [null,h=>delete h.sampleXYSha256,h=>delete h.sampleModelInputSha256[b],
+    h=>h.sampleXYSha256.stale='1'.repeat(64),h=>h.sampleModelInputSha256[a]=h.sampleModelInputSha256[b],
+    h=>h.sampleXYSha256[a]=['a'.repeat(64)],h=>h.sampleModelInputSha256='unexpected']) {
+    const m=structuredClone(base);
+    if(change) change(m.contentHashes);
+    delete m.manifestSha256;
+    m.manifestSha256=integrity.hashCanonicalObject(m);
+    assert.equal(Boolean(integrity.verifyDatasetIntegrityManifest(m).length),Boolean(change));
+    const probe=spawnSync('python3',['-c',[
+      'import sys,json',
+      'from training.dataset_integrity import verify_dataset_integrity_manifest',
+      'print(int(bool(verify_dataset_integrity_manifest(json.load(sys.stdin)))))',
+    ].join('\n')],{cwd:path.join(root,'uzsl-service'),input:JSON.stringify(m),encoding:'utf8'});
+    assert.equal(probe.status,0,probe.stderr);
+    assert.equal(probe.stdout.trim(),change?'1':'0');
+  }
+});

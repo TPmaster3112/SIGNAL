@@ -1255,6 +1255,19 @@ export function verifyDatasetIntegrityManifest(value: unknown): string[] {
   if (!hashes || typeof hashes !== 'object') {
     errors.push('contentHashes is required');
   } else {
+    const fields = ['sampleXYSha256', 'sampleModelInputSha256'] as const;
+    if (fields.some(key => key in hashes)) {
+      for (const key of fields) {
+        const index = hashes[key];
+        if (!index || typeof index !== 'object' || Array.isArray(index) ||
+            Object.keys(index).length !== seenSampleIds.size ||
+            Object.entries(index).some(([id, d]) => !seenSampleIds.has(id) ||
+              typeof d !== 'string' || !/^[a-f0-9]{64}$/.test(d)) ||
+            new Set(Object.values(index)).size !== seenSampleIds.size) {
+          errors.push(`contentHashes.${key} requires a unique digest for every sample`);
+        }
+      }
+    }
     if (!hashes.datasetSha256 || !SHA256_RE.test(hashes.datasetSha256)) {
       errors.push('contentHashes.datasetSha256 must be a 64-character hex digest');
     }

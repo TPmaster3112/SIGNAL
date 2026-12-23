@@ -261,6 +261,9 @@ export interface UzslDatasetIntegrityManifest {
     datasetSha256: string;
     classManifestSha256: string;
     sampleContentSha256: Record<string, string>;
+    // Present together on private records rebuilt by the offline training intake.
+    sampleXYSha256?: Record<string, string>;
+    sampleModelInputSha256?: Record<string, string>;
     samplesSha256: string;
   };
   splitPlan?: { seed: number; previousIntegritySha256: string[]; assignmentsSha256: string };

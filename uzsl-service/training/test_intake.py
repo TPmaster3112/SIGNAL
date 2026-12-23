@@ -246,7 +246,9 @@ def test_coverage_cli_accepts_incomplete_intake_and_excludes_identifiers(tmp_pat
     assert report["classes"]["bahor"]["participantsMissing"] == 2
     assert report["classes"]["bahor"]["evaluationOnly"] is False
     assert target.stat().st_mode & 0o777 == 0o600
-    assert all(key not in target.read_text() for key in ("signer-0", "session-a", "landmarks", "trainingEligible"))
+    assert all(key not in target.read_text() for key in (
+        "signer-0", "session-a", "landmarks", "trainingEligible", "sampleModelInputSha256", "sampleXYSha256",
+    ))
     with pytest.raises(ValueError, match="seed"):
         coverage(dataset, baseline(), -1)
 

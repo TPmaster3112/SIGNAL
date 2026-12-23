@@ -10,7 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .data import load_json
-from .dataset_integrity import DEFAULT_SPLIT_POLICY, compute_participant_split, verify_dataset_integrity_manifest
+from .dataset_integrity import (DEFAULT_SPLIT_POLICY, INPUT_HASH_FIELDS, compute_participant_split,
+                                verify_dataset_integrity_manifest)
 from .pipeline_v5 import canonical_json_hash
 
 
@@ -26,6 +27,11 @@ class SplitHistory:
     versions: tuple[str, ...] = ()
     hashes: tuple[str, ...] = ()
     assignments: dict[str, str] = field(default_factory=dict, repr=False)
+    input_owners: dict[tuple[str, str], str] = field(default_factory=dict, repr=False)
+
+    def check_input(self, field, digest, participant):
+        if self.input_owners.get((field, digest), participant) != participant:
+            raise ValueError("The same sign input was assigned to a different participant in a previous version")
 
     def __post_init__(self):
         if type(self.seed) is not int or not 0 <= self.seed < 2**32:
@@ -58,8 +64,19 @@ class SplitHistory:
         if self.hashes or "splitPlan" in manifest:
             if canonical_json_hash(manifest.get("splitPlan")) != canonical_json_hash(self.plan(expected)):
                 raise ValueError("Incomplete or inconsistent split history")
+        owners = self.input_owners.copy()
+        hashes = manifest.get("contentHashes", {})
+        if owners or any(field in hashes for field in INPUT_HASH_FIELDS):
+            if not all(field in hashes for field in INPUT_HASH_FIELDS):
+                raise ValueError("Missing sign input history")
+            for sample in manifest["samples"]:
+                person = sample["participantPseudonym"]
+                for field in INPUT_HASH_FIELDS:
+                    digest = hashes[field][sample["sampleId"]]
+                    self.check_input(field, digest, person)
+                    owners[field, digest] = person
         return SplitHistory(self.seed, manifest["datasetId"], self.versions + (manifest["datasetVersion"],),
-                            self.hashes + (manifest["manifestSha256"],), {**self.assignments, **actual})
+                            self.hashes + (manifest["manifestSha256"],), {**self.assignments, **actual}, owners)
 
 
 def read_history(paths, seed):

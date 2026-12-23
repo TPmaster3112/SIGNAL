@@ -32,7 +32,7 @@ def main():
         classes = load_json(args.class_manifest)
         if args.identity_manifest and load_json(args.identity_manifest) != identity_for(classes):
             parser.error("Identity manifest differs from the reviewed class manifest")
-        dataset = read_exports(args.dataset, classes)
+        dataset = read_exports(args.dataset, classes, history=history)
         if args.coverage:
             save_private(args.coverage, coverage(dataset, classes, args.seed, history=history))
         if args.review_template:
