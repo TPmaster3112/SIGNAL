@@ -22,7 +22,7 @@ export function LandingPage() {
 
       <main className="relative z-10 flex-1 flex items-center justify-center px-6 py-16 sm:py-24">
         <div className="w-full max-w-5xl text-center">
-          <h1 className="font-hero text-5xl sm:text-6xl lg:text-7xl xl:text-8xl 2xl:text-9xl text-white tracking-tighter leading-[0.95]">
+          <h1 className="font-hero text-[min(11.5vw,3rem)] sm:text-6xl lg:text-7xl xl:text-8xl 2xl:text-9xl text-white tracking-tighter leading-[0.95]">
             GAPLAR TUGAGANDA,
             <br />
             <span className="font-medium">IMO DAVOM ETADI.</span>

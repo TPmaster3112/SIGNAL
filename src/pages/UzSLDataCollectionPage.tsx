@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { UzslBatchCheck, UzslCollectionProgress } from '../components/UzslCollectionProgress';
+import { addRepetitions, exportReceipt, type CollectionItem, type ExportReceipt } from '../services/uzslCollectionPlan';
 import { UzslSequenceReview } from '../components/UzslSequenceReview';
 import { hashCanonicalObject } from '../services/uzslHash';
 import { readAndValidateJsonFile } from '../services/uzslJsonIo';
@@ -29,7 +31,7 @@ const ISOLATED_MS = 3000;
 const SAMPLE_INTERVAL_MS = 100;
 const MAX_FRAMES_PER_UTTERANCE = 300;
 const MAX_DRAFT_FRAMES_PER_TAB = 600;
-const BASE_CLASSES = UZSL_50_WORDS.map(({ id, uzbek }) => ({ id, gloss: uzbek }));
+const BASE_CLASSES: CollectionItem[] = UZSL_50_WORDS.map(({ id, uzbek }) => ({ id, gloss: uzbek, group: 'baseline' }));
 const BASE_CLASS_IDS = BASE_CLASSES.map(({ id }) => id);
 
 export default function UzSLDataCollectionPage() {
@@ -52,22 +54,46 @@ export default function UzSLDataCollectionPage() {
   const [isRecording, setIsRecording] = useState(false);
   const [frameCount, setFrameCount] = useState(0);
   const [segments, setSegments] = useState<UzslAnnotatedSegment[]>([]);
-  const [drafts, setDrafts] = useState<Draft[]>([]);
+  const [drafts, updateDrafts] = useState<Draft[]>([]);
+  const [receipt, setReceipt] = useState<(ExportReceipt & {id: string}) | null>(null);
+  const [completed, setCompleted] = useState(() => ({ batches: 0, counts: new Map<string, number>() }));
+  function setDrafts(next: SetStateAction<Draft[]>) {
+    // Even a boundary-only change invalidates a previously checked download.
+    setReceipt(null);
+    updateDrafts(next);
+  }
+  function resetPlan() {
+    setCompleted({ batches: 0, counts: new Map() });
+    setReceipt(null);
+  }
+  const totals = useMemo(() => addRepetitions(completed.counts, drafts.map(d => d.recording)), [completed, drafts]);
+  const storedFrames = useMemo(() => drafts.reduce((sum, d) => sum + d.recording.frames.length, 0), [drafts]);
   const [pending, setPending] = useState<Pending | null>(null);
   const [timedEnd, setTimedEnd] = useState<number | null>(null);
   const [remaining, setRemaining] = useState(0);
   const [classOptions, setClassOptions] = useState(BASE_CLASSES);
   const [classManifest, setClassManifest] = useState<UzslClassManifest | null>(null);
   const [readingManifest, setReadingManifest] = useState(false);
+  const [listVersion, setListVersion] = useState(0);
   const [previewDraftId, setPreviewDraftId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const previewDraft = drafts.find(({ recording }) => recording.id === previewDraftId) || null;
   const segmentStart = segments.length ? segments[segments.length - 1].endFrame : 0;
   const enoughFrames = frameCount - segmentStart >= (currentSegmentKind === 'sign' ? 8 : 2);
   const currentDefinition = classManifest?.classes.find(entry => entry.id === currentGloss);
-  const currentClassRepetitions = currentGloss
-    ? drafts.reduce((count, { recording }) => count + recording.segments.filter((segment) => segment.kind === 'sign' && segment.gloss === currentGloss).length, 0)
-    : 0;
+  const currentClassRepetitions = totals.get(currentGloss) ?? 0;
+
+  function releaseBatch() {
+    if (!receipt || !consentConfirmed || cameraEnabled || isRecording || pending || previewDraft || !drafts.length) return;
+    setCompleted({ batches: completed.batches + 1, counts: totals });
+    setDrafts([]);
+    setCurrentGloss('');
+    setNextGloss('');
+    setCurrentSegmentKind('sign');
+    setNextSegmentKind('sign');
+    setTracking(null);
+    setError('');
+  }
 
   const loadClassManifest = async (file?: File) => {
     if (!file || drafts.length || isRecording || pending || readingManifest) return;
@@ -77,12 +103,15 @@ export default function UzSLDataCollectionPage() {
         (value) => validateUzslClassManifest(value, BASE_CLASS_IDS));
       if (!result.ok || !result.data) throw new Error(result.errors.join(' '));
       const manifest = result.data;
-      const parsed = manifest.classes.map(({ id, gloss, evaluationOnly }) => ({
+      const parsed: CollectionItem[] = manifest.classes.map(({ id, gloss, evaluationOnly }) => ({
+        group: BASE_CLASS_IDS.includes(id) ? 'baseline' : evaluationOnly ? 'control' : 'added',
         id, gloss: evaluationOnly ? gloss + ' · только тест' : gloss,
       }));
+      setListVersion(value => value + 1);
       setClassOptions(parsed);
       setClassManifest(manifest);
-      setCurrentGloss(parsed[0].id);
+      resetPlan();
+      setCurrentGloss('');
       setNextGloss('');
       setError('');
     } catch (cause) {
@@ -226,7 +255,6 @@ export default function UzSLDataCollectionPage() {
     if (!/^[A-Za-z0-9_-]{3,60}$/.test(sessionId.trim())) return setError('ID сессии должен содержать только буквы, цифры, _ или -.');
     if (currentSegmentKind === 'sign' && !currentGloss.trim()) return setError('Выберите класс жеста.');
     if (!cameraEnabled || !tracking) return setError('Дождитесь запуска камеры и отслеживания.');
-    const storedFrames = drafts.reduce((sum, { recording }) => sum + recording.frames.length, 0);
     const maxFrames = Math.min(MAX_FRAMES_PER_UTTERANCE, MAX_DRAFT_FRAMES_PER_TAB - storedFrames);
     if (maxFrames < (currentSegmentKind === 'sign' ? 8 : 2)) return setError('Достигнут предел кадров. Экспортируйте готовые записи и освободите место.');
     if (timed && maxFrames < ISOLATED_MS / SAMPLE_INTERVAL_MS) {
@@ -373,6 +401,8 @@ export default function UzSLDataCollectionPage() {
     if (blob.size > 24 * 1024 * 1024) {
       return setError('Размер больше 24 МиБ. Сократите отрезки и повторите экспорт.');
     }
+    setCameraEnabled(false);
+    setReceipt({ ...exportReceipt(blob), id: crypto.randomUUID() });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -397,13 +427,13 @@ export default function UzSLDataCollectionPage() {
     <section className="space-y-6" aria-labelledby="collection-title">
       <header className="space-y-2">
         <p className="text-xs uppercase tracking-[0.25em] text-green-300">SIGNAL / ТОЛЬКО ПО СОГЛАСИЮ</p>
-        <h1 id="collection-title" className="text-3xl font-semibold text-white md:text-5xl">Сбор последовательностей UzSL</h1>
+        <h1 id="collection-title" className="break-words text-[min(7.3vw,1.875rem)] font-semibold text-white md:text-5xl">Сбор последовательностей UzSL</h1>
         <p className="max-w-3xl text-white/60">
           Запись начинается только после согласия и нажатия кнопки. Исходные координаты остаются в памяти до удаления черновиков или выхода со страницы. Видео не записывается и не отправляется. Границы знаков размечаются вручную.
         </p>
       </header>
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(18rem,0.7fr)]">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(18rem,0.7fr)]">
         <div className="space-y-4">
           <div className="relative camera-preview min-h-64 overflow-hidden">
             <video ref={videoRef} className="camera-video" autoPlay playsInline muted aria-label="Предпросмотр камеры" />
@@ -428,10 +458,10 @@ export default function UzSLDataCollectionPage() {
           </p>}
         </div>
 
-        <div className="space-y-4 rounded-2xl border border-white/10 bg-white/[0.035] p-4 sm:p-5">
+        <div className="min-w-0 space-y-4 rounded-2xl border border-white/10 bg-white/[0.035] p-4 sm:p-5">
           <label className="block space-y-1 text-sm text-white/75">
             Псевдонимный ID участника
-            <input className="input w-full" value={participantId} onChange={(event) => { setParticipantId(event.target.value); setConsentConfirmed(false); setCameraEnabled(false); }} placeholder="например, signer-001 — не имя" disabled={isRecording || drafts.length > 0} />
+            <input className="input w-full" value={participantId} onChange={(event) => { resetPlan(); setParticipantId(event.target.value); setConsentConfirmed(false); setCameraEnabled(false); }} placeholder="например, signer-001 — не имя" disabled={isRecording || drafts.length > 0} />
           </label>
           <div className="space-y-2 rounded-lg border border-white/10 p-3">
             <p className="text-sm text-white/75">Словарь для сбора: {classOptions.length} классов</p>
@@ -443,6 +473,10 @@ export default function UzSLDataCollectionPage() {
             ID сессии
             <input className="input w-full" value={sessionId} onChange={(event) => { setSessionId(event.target.value); setConsentConfirmed(false); setCameraEnabled(false); }} disabled={isRecording} />
           </label>
+          <UzslCollectionProgress key={listVersion}
+            classes={classOptions} counts={totals} current={currentGloss}
+            disabled={isRecording || readingManifest || !!pending || !!previewDraft}
+            choose={id => { setCurrentSegmentKind('sign'); setCurrentGloss(id); setError(''); }} />
           {!isRecording ? (
             <>
               <label className="block space-y-1 text-sm text-white/75">
@@ -460,7 +494,7 @@ export default function UzSLDataCollectionPage() {
                     <option value="">Выберите класс</option>
                     {classOptions.map(({ id, gloss }) => <option key={id} value={id}>{gloss} · {id}</option>)}
                   </select>
-                  <span className="text-xs text-white/45">Записано повторений этого класса в текущей вкладке: {currentClassRepetitions}</span>
+                  <span className="text-xs text-white/45">Повторений у этого участника · {currentClassRepetitions}</span>
                 </label>
               )}
             </>
@@ -494,7 +528,7 @@ export default function UzSLDataCollectionPage() {
             Назначение записи
             <select className="input w-full" value={forEvaluation ? 'research-evaluation' : 'collection'}
               disabled={isRecording || drafts.length > 0 || consentConfirmed}
-              onChange={event => setForEvaluation(event.target.value === 'research-evaluation')}>
+              onChange={event => { resetPlan(); setForEvaluation(event.target.value === 'research-evaluation'); }}>
               <option value="collection">Сбор для последующего рассмотрения</option>
               <option value="research-evaluation">Только проверка модели с 1 456 метками</option>
             </select>
@@ -553,6 +587,11 @@ export default function UzSLDataCollectionPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 id="drafts-title" className="font-semibold text-white">Черновики в памяти этой вкладки: {drafts.length}</h2>
+            <p className="mt-1 text-sm text-white/75">Кадров в памяти · {storedFrames} из {MAX_DRAFT_FRAMES_PER_TAB}.
+              Свободно для таймера · {Math.floor((MAX_DRAFT_FRAMES_PER_TAB - storedFrames) / (ISOLATED_MS / SAMPLE_INTERVAL_MS))}.</p>
+            {completed.batches > 0 && <p className="mt-1 text-sm text-green-200" role="status">
+              Партии, сверенные и убранные из памяти · {completed.batches}
+            </p>}
             <p className="mt-1 text-sm text-white/50">Проверьте границы и метки. Сохраните JSON, затем удалите черновики перед сменой участника.</p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -560,6 +599,8 @@ export default function UzSLDataCollectionPage() {
             {classManifest && <button type="button" className="btn btn-outline" onClick={exportClassManifest}>Экспортировать class manifest</button>}
           </div>
         </div>
+        {receipt && consentConfirmed && !cameraEnabled && !isRecording && !pending && !previewDraft &&
+          <UzslBatchCheck key={receipt.id} receipt={receipt} count={drafts.length} onRelease={releaseBatch} />}
         {drafts.length === 0 ? (
           <p className="mt-4 text-sm text-white/45">Пока нет сохранённых последовательностей.</p>
         ) : (

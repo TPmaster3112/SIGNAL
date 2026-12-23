@@ -35,7 +35,7 @@ export function Layout({ children }: { children: ReactNode }) {
             <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-green-500 via-emerald-500 to-lime-500 flex items-center justify-center text-black font-bold">S</span>
             SIGNAL
           </Link>
-          <div className="hidden md:flex items-center gap-1">
+          <div className="hidden lg:flex items-center gap-1">
             {navigation.map((item) => (
               <NavLink
                 key={item.path}
@@ -54,7 +54,7 @@ export function Layout({ children }: { children: ReactNode }) {
             ))}
           </div>
           <button
-            className="md:hidden btn btn-ghost btn-sm"
+            className="lg:hidden btn btn-ghost btn-sm"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
             aria-expanded={mobileMenuOpen}
             aria-controls="mobile-menu"
@@ -81,7 +81,7 @@ export function Layout({ children }: { children: ReactNode }) {
         {mobileMenuOpen && (
           <nav
             id="mobile-menu"
-            className="md:hidden py-4 border-t border-white/5 animate-slide-up bg-black/80 backdrop-blur-md"
+            className="lg:hidden py-4 border-t border-white/5 animate-slide-up bg-black/80 backdrop-blur-md"
             aria-label="Mobil menyu"
           >
             <div className="flex flex-col gap-1 px-4">

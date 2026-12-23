@@ -53,7 +53,20 @@ def check(page, directory, url, python, report_dir=None):
     page.get_by_text(re.compile("Словарь для сбора.*52")).wait_for()
     assert not page.evaluate("testTracks.length")
     page.get_by_label("Псевдонимный ID участника").fill("synthetic-test")
-    page.get_by_label("Класс жеста").select_option("rahmat")
+    entry = page.get_by_label("Класс жеста")
+    assert entry.input_value() == ""
+    plan = page.locator("summary").filter(has_text="План повторений")
+    plan.click()
+    group = page.get_by_label("Группа жестов")
+    goal = page.get_by_label("Повторений на класс")
+    choose = button("Выбрать предложенный жест")
+    group.select_option("control")
+    choose.click()
+    assert entry.input_value() == "bugun"
+    group.select_option("added")
+    goal.select_option("1")
+    choose.click()
+    assert entry.input_value() == "rahmat" and not page.evaluate("testTracks.length")
     start = button("Начать запись последовательности")
     timed = button("Один жест по таймеру")
     confirm = button("Подтвердить границы и сохранить")
@@ -95,7 +108,14 @@ def check(page, directory, url, python, report_dir=None):
     button("Просмотреть").wait_for()
     button("Выключить камеру").click()
     page.wait_for_function("testTracks.length && testTracks.every(t => t.readyState === 'ended')")
-    raw = json.loads(download("Проверить и экспортировать landmarks", "original.json").read_text())["utterances"][0]
+    original = download("Проверить и экспортировать landmarks", "original.json")
+    raw = json.loads(original.read_text())["utterances"][0]
+    compare = page.get_by_label("Сверить скачанный JSON")
+    release = button("Очистить сверенные черновики (1) и продолжить")
+    assert not release.count() and not choose.count()
+    compare.set_input_files(original)
+    release.wait_for()
+    assert button("Удалить запись").count() == 1
     button("Просмотреть").click()
     slider.press("ArrowRight")
     button("Начало здесь").click()
@@ -103,12 +123,24 @@ def check(page, directory, url, python, report_dir=None):
     slider.press("ArrowLeft")
     button("Конец здесь").click()
     button("Сохранить границы").click()
+    assert not release.count() and not compare.count()
     button("Просмотреть").click()
     assert slider.input_value() == "2"
     button("Вся запись").click()
     button("Закрыть без изменений").click()
     export = download("Проверить и экспортировать landmarks", "synthetic-test.json")
     info = json.loads(export.read_text())
+    # A same-length change or previously downloaded boundaries must not authorize clearing.
+    changed = export.read_bytes().replace(b'"rahmat"', b'"edited"', 1)
+    assert changed != export.read_bytes() and len(changed) == export.stat().st_size
+    compare.set_input_files(dict(name="replaced.json", mimeType="application/json", buffer=changed))
+    page.get_by_text("Файл отличается от последней выгрузки", exact=False).wait_for()
+    assert not release.count()
+    compare.set_input_files(export)
+    release.wait_for()
+    compare.set_input_files(original)
+    page.get_by_text("Файл отличается от последней выгрузки", exact=False).wait_for()
+    assert not release.count()
     kept = info["utterances"][0]
     frames = kept["frames"]
     assert kept["id"] == raw["id"] and kept["purpose"] == raw["purpose"] == "collection"
@@ -127,6 +159,7 @@ def check(page, directory, url, python, report_dir=None):
     assert button("Проверить и экспортировать landmarks").is_disabled()
     button("Удалить запись").click()
     assert button("Проверить и экспортировать landmarks").is_disabled()
+    assert choose.count() and not compare.count()
     print("Draft rejected. Explicit test selection, consent, fake camera, boundaries, export and deletion passed.")
     # A transition and a sign keep separate human boundaries. They cannot be
     # cropped as a single gesture. Revocation stops a new attempt immediately.
@@ -158,7 +191,25 @@ def check(page, directory, url, python, report_dir=None):
     consent.uncheck()
     page.wait_for_function("testTracks.every(t => t.readyState === 'ended')")
     assert not page.get_by_role("timer").count() and button("Удалить запись").count() == 1
-    button("Удалить запись").click()
+    assert not release.count() and not compare.count()
+    consent.check()
+    compare.set_input_files(directory / "multi.json")
+    release.click()
+    page.get_by_text("Партии, сверенные и убранные из памяти · 1", exact=True).wait_for()
+    assert not button("Удалить запись").count() and not choose.count()
+    assert entry.input_value() == "" and goal.input_value() == "1" and group.input_value() == "added"
+    assert not compare.count() and button("Проверить и экспортировать landmarks").is_disabled()
+    page.get_by_label("ID сессии").fill("synthetic-second")
+    assert not consent.is_checked() and not choose.count()
+    goal.select_option("2")
+    choose.click()
+    page.get_by_text("Повторений у этого участника · 1", exact=True).wait_for()
+    assert entry.input_value() == "rahmat"
+    page.get_by_label("Псевдонимный ID участника").fill("test-other")
+    page.get_by_text("Повторений у этого участника · 0", exact=True).wait_for()
+    assert not page.get_by_text("Партии, сверенные и убранные", exact=False).count()
+    assert not page.evaluate("JSON.stringify(localStorage).includes('synthetic-test')")
+    print("Plan rotation, byte match, stale export, release, same signer across sessions and signer reset passed.")
     print("Transitions, sign boundaries and cancellation without losing the existing draft passed.")
 
     # Counts only. No authorization, consent evidence or training command is produced by this fixture.
@@ -250,6 +301,18 @@ def check(page, directory, url, python, report_dir=None):
     button("Пауза").click()
     confirm.click()
     separate = download("Проверить и экспортировать landmarks", "synthetic-eval.json")
+    compare.set_input_files(separate)
+    release_two = button("Очистить сверенные черновики (2) и продолжить")
+    release_two.wait_for()
+    plan.click()
+    release_two.scroll_into_view_if_needed()
+    assert page.evaluate("""['#root','main'].every(sel => {
+      const el = document.querySelector(sel);
+      return !el.scrollLeft && el.scrollWidth <= el.clientWidth;
+    })""")
+    assert release_two.evaluate("button => button.getBoundingClientRect().left >= 0 && button.getBoundingClientRect().right <= innerWidth")
+    if report_dir:
+        page.screenshot(path=str(report_dir / "receipt-mobile.png"))
     miss, evaluated = json.loads(separate.read_text())["utterances"]
     assert miss["purpose"] == "research-evaluation" and miss["boundaryMethod"] == "human-marked"
     assert all(f["landmarks"][1448] == f["landmarks"][1452] for f in miss["frames"])
@@ -260,7 +323,7 @@ def check(page, directory, url, python, report_dir=None):
     assert set(evaluated) == set(kept)
     print("Timed review, quality gates, discarded attempts, original recovery and mobile selection passed.")
     consent.uncheck()
-    assert purpose.is_disabled()
+    assert purpose.is_disabled() and not release_two.count()
     button("Удалить запись").first.click()
     assert purpose.is_disabled()
     button("Удалить запись").click()

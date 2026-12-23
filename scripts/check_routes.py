@@ -21,7 +21,7 @@ def check(args):
         args.report.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=shutil.which("chromium"), headless=True)
-        for width in (375, 1280):
+        for width in (320, 375, 768, 1280):
             page = browser.new_page(viewport={"width": width, "height": 815})
             page.set_default_timeout(15000)
             errors, outbound = [], []
@@ -38,9 +38,18 @@ def check(args):
                 target = page.locator("h1, h2").filter(has_text=heading).first
                 target.wait_for()
                 page.evaluate("document.fonts.ready")
+                if name == "uzsl-data":
+                    page.locator("summary").filter(has_text="План повторений").click()
+                if width == 768 and name == "talk":
+                    page.get_by_role("button", name="Menyuni ochish").click()
+                    page.locator("#mobile-menu").wait_for()
+                    page.get_by_role("button", name="Menyuni yopish").click()
                 assert page.evaluate("Array.from(document.fonts).every(font => font.status !== 'error')")
                 assert not page.evaluate("window.unexpectedCamera"), name
-                overflow = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+                overflow = page.evaluate("""Math.max(...['html', 'body', '#root', 'main'].map(sel => {
+                  const el = document.querySelector(sel);
+                  return el ? Math.max(Math.abs(el.scrollLeft), el.scrollWidth-el.clientWidth) : 0;
+                }))""")
                 print(width, name or "home", target.inner_text().splitlines()[0][:42], "overflow:", overflow)
                 if args.report:
                     page.screenshot(path=str(args.report / f"route-{width}-{name or 'home'}.png"))

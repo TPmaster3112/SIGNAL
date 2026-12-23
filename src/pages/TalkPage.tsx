@@ -1194,10 +1194,10 @@ export function TalkPage() {
                   Tanish jumla
                 </h2>
                 <span className="badge badge-outline">{recognizedGestures.length} ta ishora</span>
-                <label className="text-caption text-white/70">
+                <label className="min-w-0 max-w-full text-caption text-white/70">
                   <span className="sr-only">UzSL tanish rejimi</span>
                   <select
-                    className="input w-auto px-3 py-2 text-caption"
+                    className="input w-auto max-w-full px-3 py-2 text-caption"
                     value={uzslRecognitionMode}
                     onChange={(event) => {
                       const mode = event.target.value as UzslRecognitionMode;
