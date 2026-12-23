@@ -67,3 +67,14 @@ test('clip ranks only baseline indices and has no text or target input', () => {
   logits[1]=NaN;
   assert.throws(()=>api.clipSuggestions(logits));
 });
+
+test('a face reference must reach the model after timestamp resampling and float32 conversion', () => {
+  const frames = makeClip(300);
+  for (const f of frames) f.landmarks.fill(0,51,53);
+  frames[1].landmarks[52] = .3;
+  assert.throws(() => api.clipWindow(frames), /лица/);
+  frames[0].landmarks[51] = 1e-50;
+  assert.throws(() => api.clipWindow(frames), /лица/);
+  frames.at(-1).landmarks[52] = .3;
+  assert.equal(api.clipWindow(frames).at(-1662+52),Math.fround(.3));
+});

@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import struct
 from typing import Any
 
 from backend.config import DEFAULT_SIGNS
@@ -53,8 +54,53 @@ def _is_finite_number(value: Any) -> bool:
     return (
         isinstance(value, (int, float))
         and not isinstance(value, bool)
-        and math.isfinite(float(value))
+        and (isinstance(value, int) or math.isfinite(value))
+        and abs(value) <= 3.4e38
     )
+
+
+def _visible_coordinate(value):
+    # Below half the smallest positive float32 subnormal the input rounds to zero.
+    return _is_finite_number(value) and abs(value) > 2.0**-150
+
+
+def _float32(value):
+    return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
+def has_sampled_face_reference(frames):
+    """Cross-language admission check of x/y at face point 17 in the 32 sampled frames."""
+    if len(frames) < 2:
+        return False
+    for frame in frames:
+        if not isinstance(frame, dict) or not _is_finite_number(frame.get("timestampMs")):
+            return False
+        channels = frame.get("landmarks")
+        if (not isinstance(channels, list) or len(channels) != RAW_LANDMARK_VECTOR_SIZE
+                or not all(_is_finite_number(v) for v in channels[51:53])):
+            return False
+    if any(_visible_coordinate(v) for f in (frames[0], frames[-1]) for v in f["landmarks"][51:53]):
+        return True
+    start = frames[0]["timestampMs"]
+    step = (frames[-1]["timestampMs"] - start) / 31
+    right = 1
+    for i in range(1, 31):
+        time = start + step*i
+        while right < len(frames)-1 and frames[right]["timestampMs"] < time:
+            right += 1
+        a, b = frames[right-1], frames[right]
+        delta = b["timestampMs"] - a["timestampMs"]
+        if delta <= 0:
+            return False
+        weight = (time - a["timestampMs"]) / delta
+        if any(_visible_coordinate(_float32(a["landmarks"][col])*(1-weight) +
+                                   _float32(b["landmarks"][col])*weight) for col in (51, 52)):
+            return True
+    return False
+
+
+def hand_slot_count(landmarks):
+    return sum(any(_visible_coordinate(v) for v in landmarks[start:start+63]) for start in (1536, 1599))
 
 
 def _sha256_text(text: str) -> str:
@@ -846,6 +892,9 @@ def build_dataset_integrity(payload: dict[str, Any], *,
                     f"{f_prefix}.landmarks must contain finite numbers only"
                 )
                 all_frames_structurally_valid = False
+            elif hand_slot_count(landmarks) != hand_count:
+                report["frameChannelErrors"].append(f"{f_prefix} handCount conflicts with hand landmarks")
+                all_frames_structurally_valid = False
 
         segments = utterance.get("segments") if isinstance(utterance.get("segments"), list) else []
         if not segments:
@@ -905,6 +954,8 @@ def build_dataset_integrity(payload: dict[str, Any], *,
                 for frame in segment_frames
                 if _frame_structurally_valid(frame) and frame.get("handCount", 0) > 0
             )
+            if not has_sampled_face_reference(segment_frames):
+                report["minimumUsableFrameErrors"].append(f"{s_prefix} missing face landmark 17 reference")
             if len(segment_frames) < MIN_SIGN_FRAMES:
                 report["minimumUsableFrameErrors"].append(
                     f"{s_prefix} sign needs at least {MIN_SIGN_FRAMES} frames (got {len(segment_frames)})"

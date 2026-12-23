@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from backend.config import DEFAULT_SIGNS
-from .dataset_integrity import compute_participant_split, DEFAULT_SPLIT_POLICY
+from .dataset_integrity import DEFAULT_SPLIT_POLICY, compute_participant_split, hand_slot_count, has_sampled_face_reference
 from .registry_validators import BASELINE_CHECKPOINT_SHA256
 from .pipeline_v5 import canonical_json_hash
 
@@ -161,7 +161,7 @@ def validate_inputs(dataset, manifest, *, require_coverage=True, research_evalua
                 errors.append(f"{prefix}.frames[{frame_index}] landmarks must be finite float32 numbers")
             else:
                 # The recorder zero-fills absent right / left hand slots (21 xyz points each).
-                detected = int(any(vector[1536:1599])) + int(any(vector[1599:1662]))
+                detected = hand_slot_count(vector)
                 if hand_count != detected:
                     errors.append(f"{prefix}.frames[{frame_index}] handCount conflicts with hand landmarks")
         if len(timestamps) != len(frames) or any(b <= a for a, b in zip(timestamps, timestamps[1:])):
@@ -201,6 +201,8 @@ def validate_inputs(dataset, manifest, *, require_coverage=True, research_evalua
                     errors.append(f"{prefix}.segments[{segment_index}] needs at least two frames")
                 if kind == "sign":
                     sign_frames = frames[start:end]
+                    if not research_evaluation and not has_sampled_face_reference(sign_frames):
+                        errors.append(f"{prefix}.segments[{segment_index}] missing face landmark 17 reference")
                     if end - start < 8:
                         errors.append(f"{prefix}.segments[{segment_index}] sign needs at least eight frames")
                     visible = sum(
@@ -261,6 +263,8 @@ def extract_examples(utterances, labels, sequence_length=32):
             weight = np.divide(sample_times - times[left], denominator,
                                out=np.zeros_like(sample_times), where=denominator > 0)[:, None]
             resampled = sequence[left] * (1 - weight) + sequence[right] * weight
+            if sequence_length == 32 and not np.any(resampled[:, 51:53].astype(np.float32)):
+                raise ValueError("Missing face landmark 17 after sampling")
             examples.append(resampled)
             targets.append(label_to_index[segment["gloss"]])
             groups.append(utterance["participantId"])

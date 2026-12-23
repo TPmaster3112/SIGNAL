@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { UzslAnnotatedSegment, UzslFrameRange, UzslLandmarkFrame } from '../services/uzslLandmarkDataset';
+import { hasFaceReference, hasSampledFaceReference, MISSING_FACE_REFERENCE, type UzslAnnotatedSegment, type UzslFrameRange, type UzslLandmarkFrame } from '../services/uzslLandmarkDataset';
 import { hasShoulderScale, normalizeFrame } from '../services/research/motion';
 
 type Props = {
@@ -29,9 +29,10 @@ export function UzslSequenceReview({ frames, segments, pendingGloss, initial, fo
     const selected = frames.slice(start, end);
     const visible = selected.filter(f => f.handCount > 0).length;
     const anchors = selected.filter(f => forEvaluation ? hasShoulderScale(normalizeFrame(f.landmarks))
-      : !!(f.landmarks[51] || f.landmarks[52])).length;
+      : hasFaceReference(f.landmarks)).length;
     const issue = count < 8 ? 'Выберите минимум 8 кадров.'
       : visible < 8 || visible < count * .75 ? 'Руки должны быть видны минимум в 8 кадрах и в 75% выбранного отрезка.'
+      : !forEvaluation && !hasSampledFaceReference(selected) ? MISSING_FACE_REFERENCE
       : '';
     // Keep failed observations in the denominator of independent evaluation.
     // The offline worker rechecks the raw coordinates and counts these separately.
@@ -151,7 +152,6 @@ export function UzslSequenceReview({ frames, segments, pendingGloss, initial, fo
         <div className="h-full bg-green-300" style={{marginLeft: (100 * start / frames.length) + '%', width: (100 * count / frames.length) + '%'}} />
       </div>
       <p>С руками {quality.visible} из {count} · {forEvaluation ? 'С плечами' : 'С лицом'} {quality.anchors} из {count}</p>
-      {!forEvaluation && !quality.anchors && <p className="text-amber-200">Лицо не определилось. Для основной модели лучше переснять жест, держа лицо в кадре.</p>}
       {!quality.issue && quality.missingScale && <p className="text-amber-200">
         Для проверки модели оба плеча нужны минимум в 75% кадров. Если это попытка из серии, сохраните её для учёта пропуска.
       </p>}

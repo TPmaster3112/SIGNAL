@@ -8,7 +8,6 @@ export function clipWindow(frames: readonly ClipFrame[]): Float32Array {
   if (frames.length < 8 || frames.length > 300) throw new Error('Для жеста нужно от 8 до 300 кадров.');
   let last = -Infinity;
   let hands = 0;
-  let face = 0;
   for (const {timestampMs, landmarks} of frames) {
     if (!Number.isSafeInteger(timestampMs) || timestampMs < 0 || timestampMs - last < 100)
       throw new Error('Неверное время кадра.');
@@ -17,13 +16,10 @@ export function clipWindow(frames: readonly ClipFrame[]): Float32Array {
     for (const n of landmarks) {
       if (!Number.isFinite(n) || !Number.isFinite(Math.fround(n))) throw new Error('Неверные координаты кадра.');
     }
-    if (landmarks.slice(1536).some(Boolean)) hands++;
-    // Baseline preprocessing centers on the x/y of face landmark 17.
-    if (landmarks[51] || landmarks[52]) face++;
+    if (landmarks.slice(1536).some(v => Math.fround(v) !== 0)) hands++;
   }
   if (hands < 8 || hands < frames.length * .75)
     throw new Error('Покажите руки в кадре на протяжении всего жеста.');
-  if (!face) throw new Error('Не виден ориентир лица. Держите лицо и руки в кадре.');
 
   const out = new Float32Array(SIZE * WIDTH);
   const start = frames[0].timestampMs;
@@ -39,7 +35,11 @@ export function clipWindow(frames: readonly ClipFrame[]): Float32Array {
     }
   }
   if (!out.every(Number.isFinite)) throw new Error('Неверные координаты кадра.');
-  return out;
+  // Check the exact x/y channels reaching the model after sampling.
+  for (let i = 0; i < SIZE; i++) {
+    if (out[i * WIDTH + 51] || out[i * WIDTH + 52]) return out;
+  }
+  throw new Error('Не виден ориентир лица. Держите лицо и руки в кадре.');
 }
 
 export function clipSuggestions(logits: Float32Array): number[] {

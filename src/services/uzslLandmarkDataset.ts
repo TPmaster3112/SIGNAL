@@ -1,3 +1,38 @@
+// The baseline uses x/y of face point 17 as its reference. Missing points
+// are zero-filled by the recorder. Test the values as seen by float32 inputs.
+const present = (n: number) => Number.isFinite(n) && Math.fround(n) !== 0;
+
+export function hasFaceReference(values?: ArrayLike<number>): boolean {
+  return values?.length === 1662 && (present(values[51]) || present(values[52]));
+}
+
+/** A brief face detection can fall between the 32 times sampled for the model.
+ * Interpolate just its two channels here. The clip path also checks its final buffer. */
+export function hasSampledFaceReference(frames: readonly UzslLandmarkFrame[]): boolean {
+  if (frames.length < 2 || frames.some(f => !Number.isFinite(f?.timestampMs) ||
+      !Array.isArray(f.landmarks) || f.landmarks.length !== 1662)) return false;
+  const first = frames[0], last = frames[frames.length - 1];
+  if (hasFaceReference(first.landmarks) || hasFaceReference(last.landmarks)) return true;
+  const step = (last.timestampMs - first.timestampMs) / 31;
+  let right = 1;
+  for (let i = 1; i < 31; i++) {
+    const t = first.timestampMs + step * i;
+    while (right < frames.length - 1 && frames[right].timestampMs < t) right++;
+    const a = frames[right-1], b = frames[right];
+    const w = (t - a.timestampMs) / (b.timestampMs - a.timestampMs);
+    for (const col of [51, 52]) {
+      if (present(Math.fround(a.landmarks[col]) * (1-w) + Math.fround(b.landmarks[col]) * w)) return true;
+    }
+  }
+  return false;
+}
+
+export function handSlotCount(values: number[]): number {
+  return Number(values.slice(1536,1599).some(present)) + Number(values.slice(1599,1662).some(present));
+}
+
+export const MISSING_FACE_REFERENCE = 'Не виден ориентир лица. Держите лицо и руки в кадре во время жеста.';
+
 export interface UzslLandmarkFrame {
   timestampMs: number;
   handCount: number;
@@ -104,8 +139,7 @@ export function validateUzslLandmarkDataset(value: unknown): string[] {
           !frame.landmarks.every((v) => Number.isFinite(v) && Math.abs(v) <= 3.4e38)) {
         errors.push(`${prefix}.frames[${frameIndex}].landmarks must contain 1662 finite numbers`);
       } else {
-        const count = Number(frame.landmarks.slice(1536, 1599).some(Boolean)) +
-          Number(frame.landmarks.slice(1599).some(Boolean));
+        const count = handSlotCount(frame.landmarks);
         if (count !== frame.handCount) errors.push(`${prefix}.frames[${frameIndex}] handCount conflicts with hand landmarks`);
       }
     });
@@ -142,6 +176,9 @@ export function validateUzslLandmarkDataset(value: unknown): string[] {
       } else if (segment.kind === 'sign') {
         const signFrames = utterance.frames.slice(segment.startFrame, segment.endFrame);
         if (signFrames.length < 8) errors.push(`${prefix}.segments[${segmentIndex}] sign needs at least 8 frames`);
+        if (utterance.purpose !== 'research-evaluation' && !hasSampledFaceReference(signFrames)) {
+          errors.push(`${prefix}.segments[${segmentIndex}] missing face landmark 17 reference`);
+        }
         const visible = signFrames.filter((frame) => frame?.handCount > 0).length;
         if (visible < 8) errors.push(`${prefix}.segments[${segmentIndex}] needs 8 visible frames`);
         if (signFrames.length && visible / signFrames.length < 0.75) {
@@ -187,6 +224,9 @@ export function selectSignFrames(draft: UzslLandmarkUtterance, range: UzslFrameR
   const visible = frames.filter(frame => frame.handCount > 0).length;
   if (visible < 8 || visible < frames.length * .75) {
     throw new Error('Руки должны быть видны минимум в 8 кадрах и в 75% выбранного отрезка.');
+  }
+  if (draft.purpose !== 'research-evaluation' && !hasSampledFaceReference(frames)) {
+    throw new Error(MISSING_FACE_REFERENCE);
   }
   const selected = {
     ...draft, frames, segments: [{ ...segment, startFrame: 0, endFrame: frames.length }],

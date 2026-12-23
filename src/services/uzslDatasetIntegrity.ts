@@ -22,7 +22,7 @@ import type {
   UzslSourceProvenanceRecord,
   UzslSplitPolicy,
 } from '../types/uzslDatasetIntegrity';
-import type { UzslLandmarkDataset, UzslLandmarkFrame } from './uzslLandmarkDataset';
+import { handSlotCount, hasSampledFaceReference, type UzslLandmarkDataset, type UzslLandmarkFrame } from './uzslLandmarkDataset';
 
 export const BASELINE_IDENTITY_REVIEWER = 'uzslr-isolated-dynamic-baseline';
 export const BASELINE_IDS = UZSL_50_WORDS.map((w) => w.id);
@@ -773,8 +773,11 @@ export function buildDatasetIntegrity(
           `${fPrefix}.landmarks must contain ${RAW_LANDMARK_VECTOR_SIZE} values`
         );
         allFramesStructurallyValid = false;
-      } else if (!landmarks.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+      } else if (!landmarks.every((v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 3.4e38)) {
         report.finiteNumberErrors.push(`${fPrefix}.landmarks must contain finite numbers only`);
+        allFramesStructurallyValid = false;
+      } else if (handSlotCount(landmarks) !== handCount) {
+        report.frameChannelErrors.push(`${fPrefix} handCount conflicts with hand landmarks`);
         allFramesStructurallyValid = false;
       }
     });
@@ -831,6 +834,9 @@ export function buildDatasetIntegrity(
         (frame) => frameIsStructurallyValid(frame) && frame.handCount > 0
       ).length;
 
+      if (!hasSampledFaceReference(segmentFrames)) {
+        report.minimumUsableFrameErrors.push(`${sPrefix} missing face landmark 17 reference`);
+      }
       if (segmentFrames.length < MIN_SIGN_FRAMES) {
         report.minimumUsableFrameErrors.push(
           `${sPrefix} sign needs at least ${MIN_SIGN_FRAMES} frames (got ${segmentFrames.length})`

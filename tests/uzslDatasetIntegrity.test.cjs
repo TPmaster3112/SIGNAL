@@ -522,3 +522,13 @@ test('a versioned split plan binds the seed, actual assignments and unique prior
     assert.equal(Boolean(integrity.verifyDatasetIntegrityManifest(manifest).length),Boolean(Object.keys(update).length));
   }
 });
+
+test('integrity requires a real face reference channel and matching hand slots for each sign',()=>{
+  for(const edit of [v=>v.fill(0,51,53), v=>v.fill(0,1536,1599)]) {
+    const data=makeSyntheticInput();
+    for(const f of data.dataset.utterances[0].frames) edit(f.landmarks);
+    const result=integrity.buildDatasetIntegrity(data);
+    assert.equal(result.ok,false);
+    assert.match(result.errors.join(' '), /landmark 17|handCount conflicts/);
+  }
+});

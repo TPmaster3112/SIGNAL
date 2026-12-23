@@ -87,7 +87,7 @@ def test_multiple_exports_and_duplicate_detection(tmp_path):
 def test_enforce_per_export_not_whole_corpus_limit(tmp_path):
     data = make_dataset()
     for item in data["utterances"]:
-        item["frames"] = [{**item["frames"][0], "timestampMs": i*100} for i in range(201)]
+        item["frames"] = [{**item["frames"][1], "timestampMs": i*100} for i in range(201)]
         item["segments"][0]["endFrame"] = 201
     with pytest.raises(ValueError, match="600"):
         read_exports(write(tmp_path / "all.json", data), baseline())
@@ -286,3 +286,47 @@ def test_evaluation_only_is_a_separate_capture_purpose(tmp_path):
     item = make_input()
     item["dataset"]["utterances"][0]["purpose"] = "research-evaluation"
     assert "recording purpose" in " ".join(build_dataset_integrity(item)["errors"])
+
+
+def test_uzsl_training_requires_the_center_in_each_sign_but_research_keeps_missed_attempts():
+    classes = baseline()
+    data = make_dataset()
+    row = data["utterances"][0]
+    row["segments"].append({"kind": "sign", "gloss": "birga", "startFrame": 10, "endFrame": 20})
+    row["frames"].extend([{**frame, "timestampMs": frame["timestampMs"]+2000,
+                           "landmarks": frame["landmarks"].copy()} for frame in row["frames"]])
+    for frame in row["frames"][10:]:
+        frame["landmarks"][51:54] = [0, 1e-50, 1]
+    errors = validate_inputs(data, classes, require_coverage=False)
+    assert len(errors) == 1 and "segments[1]" in errors[0] and "landmark 17" in errors[0]
+    for u in data["utterances"]:
+        u["purpose"] = "research-evaluation"
+    assert validate_inputs(data, classes, require_coverage=False, research_evaluation=True) == []
+    row["frames"][10]["landmarks"][52] = .3
+    for u in data["utterances"]:
+        u["purpose"] = "collection"
+    assert validate_inputs(data, classes, require_coverage=False) == []
+
+
+def test_integrity_builder_does_not_trust_hand_counts_or_allow_absent_face_anchor():
+    for mode, reason in (("no-face", "landmark 17"), ("hand", "handCount conflicts")):
+        value = make_input()
+        for frame in value["dataset"]["utterances"][0]["frames"]:
+            if mode == "no-face":
+                frame["landmarks"][51:53] = [0, 0]
+            else:
+                frame["landmarks"][1536:1599] = [0] * 63
+        result = build_dataset_integrity(value)
+        assert not result["ok"] and reason in " ".join(result["errors"])
+
+
+def test_invalid_if_sampling_removes_the_last_face_reference():
+    data = make_dataset()
+    row = data["utterances"][0]
+    row["frames"] = [{**row["frames"][0], "timestampMs": i*100,
+                      "landmarks": row["frames"][0]["landmarks"].copy()} for i in range(300)]
+    row["segments"][0]["endFrame"] = 300
+    row["frames"][1]["landmarks"][52] = .3
+    assert "landmark 17" in " ".join(validate_inputs(data, baseline(), require_coverage=False))
+    row["frames"][10]["landmarks"][52] = .3
+    assert not validate_inputs(data, baseline(), require_coverage=False)

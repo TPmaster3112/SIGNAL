@@ -9,6 +9,9 @@ import { hasShoulderScale, normalizeFrame } from '../services/research/motion';
 import { UZSL_50_WORDS } from '../data/uzslVocabulary';
 import {
   buildUzslLandmarkDataset,
+  hasFaceReference,
+  hasSampledFaceReference,
+  MISSING_FACE_REFERENCE,
   selectSignFrames,
   type UzslFrameRange,
   validateUzslLandmarkDataset,
@@ -256,7 +259,9 @@ export default function UzSLDataCollectionPage() {
       return setError('Недостаточно места для следующего сегмента. Завершите запись.');
     }
     if (currentSegmentKind === 'sign') {
-      const visible = capture.frames.slice(startFrame).filter((frame) => frame.handCount > 0).length;
+      const signedFrames = capture.frames.slice(startFrame);
+      if (!forEvaluation && !hasSampledFaceReference(signedFrames)) return setError(MISSING_FACE_REFERENCE);
+      const visible = signedFrames.filter((frame) => frame.handCount > 0).length;
       if (visible < 8 || visible / (endFrame - startFrame) < 0.75) {
         return setError('Для знака нужно минимум 8 кадров с руками и видимость не ниже 75%.');
       }
@@ -323,6 +328,7 @@ export default function UzSLDataCollectionPage() {
     for (const segment of finalSegments) {
       if (segment.kind !== 'sign') continue;
       const signedFrames = capture.frames.slice(segment.startFrame, segment.endFrame);
+      if (!forEvaluation && !hasSampledFaceReference(signedFrames)) return setError(MISSING_FACE_REFERENCE);
       if (signedFrames.length < 8) return setError('Каждый сегмент знака должен содержать минимум 8 кадров (около 0,8 секунды). Продолжите запись и отметьте границу позднее.');
       const visible = signedFrames.filter((frame) => frame.handCount > 0).length;
       if (visible < 8 || visible / signedFrames.length < 0.75) {
@@ -413,6 +419,9 @@ export default function UzSLDataCollectionPage() {
           <p className="text-sm text-white/55" aria-live="polite">
             {tracking ? `Кадр отслеживания готов · обнаружено рук: ${tracking.hands.length}` : 'Ожидание камеры и MediaPipe…'}
           </p>
+          {!forEvaluation && tracking?.signVector && <p role="status" className="text-sm text-white/80">
+            {hasFaceReference(tracking.signVector) ? 'Ориентир лица виден.' : MISSING_FACE_REFERENCE}
+          </p>}
           {forEvaluation && tracking?.signVector && <p role="status" className="text-sm text-white/80">
             {hasShoulderScale(normalizeFrame(tracking.signVector)) ? 'Плечи отслеживаются.'
               : 'Покажите оба плеча. Для оценки модели расстояние между ними должно определяться минимум в 75% кадров жеста.'}

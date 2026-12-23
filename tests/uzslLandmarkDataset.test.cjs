@@ -229,3 +229,29 @@ test('a clean part of an isolated gesture can be saved when the lead-in loses th
   assert.equal(cut(6,14).frames.length, 8);
   assert.equal(draft.frames.length, 16);
 });
+
+test('each training sign must have the face center, independent evaluation keeps attempts', () => {
+  const data=fixture();
+  const [item]=data.utterances;
+  for (const f of item.frames.slice(8)) f.landmarks.splice(51,3,0,1e-50,1);
+  assert.match(validateUzslLandmarkDataset(data).join(' '),/segments\[1\].*landmark 17/);
+  item.purpose='research-evaluation';
+  assert.deepEqual(validateUzslLandmarkDataset(data),[]);
+  item.purpose='collection';
+  item.frames[14].landmarks[52]=.2;
+  assert.deepEqual(validateUzslLandmarkDataset(data),[]);
+  item.frames[14].landmarks[52]=0;
+  item.segments=[{...item.segments[0],endFrame:16}];
+  assert.throws(()=>loaded.exports.selectSignFrames(item,{startFrame:8,endFrame:16}),/лица/);
+});
+
+test('long or irregularly spaced signs cannot lose their entire reference during sampling', () => {
+  const data=fixture(), item=data.utterances[0];
+  item.frames=Array.from({length:300},(_,i)=>({...item.frames[0],timestampMs:100*i,landmarks:[...item.frames[0].landmarks]}));
+  item.segments=[{...item.segments[0],endFrame:300}];
+  for(const f of item.frames) f.landmarks.fill(0,51,53);
+  item.frames[1].landmarks[52]=.3;
+  assert.match(validateUzslLandmarkDataset(data).join(' '), /landmark 17/);
+  item.frames[10].landmarks[52]=.3;
+  assert.deepEqual(validateUzslLandmarkDataset(data),[]);
+});
