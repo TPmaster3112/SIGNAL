@@ -6,11 +6,12 @@ import { runPersonalJob } from '../services/personalWorker';
 interface Props {
   active: boolean;
   signs: Sign[];
+  uzsl: boolean;
   config: RecognitionConfig;
   openSign: (id: string) => void;
 }
 
-export function PersonalVocabularyCheck({active, signs, config, openSign}: Props) {
+export function PersonalVocabularyCheck({active, signs, config, openSign, uzsl}: Props) {
   const [progress, setProgress] = useState<number|null>(null);
   const [report, setReport] = useState<VocabularyEvaluation>();
   const [notice, setNotice] = useState('');
@@ -69,7 +70,7 @@ export function PersonalVocabularyCheck({active, signs, config, openSign}: Props
   return <section className="space-y-3 border-t border-white/10 pt-4" aria-label="Проверка личного словаря">
     <h3 className="font-semibold">Какие жесты легко перепутать</h3>
     <p className="text-white/70">В каждом сравнении один пример временно исключается.
-      Нужны два жеста с одинаковым числом рук и хотя бы два примера каждого. Проверяются все языки личного словаря.</p>
+      Нужны два жеста с одинаковым числом рук и хотя бы два примера каждого. {uzsl ? 'Проверяются только личные жесты UzSL.' : 'Проверяются все языки личного словаря.'}</p>
     {progress === null
       ? <button type="button" className="btn btn-outline btn-sm" disabled={active || signs.filter(s => s.samples.length >= 2).length < 2}
           onClick={() => void compare()}>Сравнить сохранённые примеры</button>

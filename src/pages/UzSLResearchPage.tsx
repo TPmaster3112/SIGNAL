@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { researchTarget } from '../services/uzslWordActions';
+import { Link, useSearchParams } from 'react-router-dom';
 import spec from '../data/uzslResearch.json';
 import { readAndValidateJsonFile } from '../services/uzslJsonIo';
 import { cameraService } from '../services/camera';
@@ -30,7 +31,8 @@ export default function UzSLResearchPage() {
   const [shoulders, setShoulders] = useState(false);
   const [quality, setQuality] = useState<MotionQuality | null>(null);
   const [error, setError] = useState('');
-  const [target, setTarget] = useState<number | null>(null);
+  const [params] = useSearchParams();
+  const [target, setTarget] = useState(() => researchTarget(params.get('target'), spec.labels.length));
   const [trials, setTrials] = useState(emptyTrials);
   const trialTarget = useRef<number | null>(null);
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);

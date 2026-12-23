@@ -128,3 +128,17 @@ export const SIGN_LANGUAGES: SignLanguage[] = [
 export const PERSONAL_LANGUAGE_CODE = 'personal';
 export const getSignLanguage = (code?: string) =>
   SIGN_LANGUAGES.find((language) => language.code === code);
+
+// Conversation mode only. The language stored on a personal sign stays "uzsl".
+export const PERSONAL_UZSL_MODE = 'uzsl-personal';
+
+export function personalLanguageForMode(mode: string): string {
+  return mode === PERSONAL_UZSL_MODE ? 'uzsl' : mode;
+}
+
+export function personalSignsForMode<T extends { languageCode?: string }>(signs: T[], mode: string): T[] {
+  if (mode === 'uzsl') return [];
+  if (mode === 'all') return signs;
+  const language = personalLanguageForMode(mode);
+  return signs.filter(sign => (sign.languageCode || PERSONAL_LANGUAGE_CODE) === language);
+}

@@ -10,7 +10,9 @@ import { useSignStore } from '../store/signStore';
 import { runPersonalJob } from '../services/personalWorker';
 import { buildSignTemplates, personalFrame, personalConfig } from '../services/recognition';
 import { showSuccess, showError, showInfo } from '../components/Toaster';
-import { PERSONAL_LANGUAGE_CODE, SIGN_LANGUAGES } from '../data/signLanguages';
+import {
+  PERSONAL_LANGUAGE_CODE, SIGN_LANGUAGES, PERSONAL_UZSL_MODE, personalLanguageForMode, personalSignsForMode,
+} from '../data/signLanguages';
 import { uzslDisplayName, type UzslPrediction } from '../services/uzslInference';
 import { useUzslSession } from '../hooks/useUzslSession';
 import { UzslSessionControls } from '../components/UzslSessionControls';
@@ -55,7 +57,8 @@ export function TalkPage() {
   const [trackingSnapshot, setTrackingSnapshot] = useState<HandTrackingResult | null>(null);
   const [speechSnapshot, setSpeechSnapshot] = useState(speechService.getState());
   const location = useLocation();
-  const [activeLanguageCode, setActiveLanguageCode] = useState(location.state?.personal === true ? 'all' : 'uzsl');
+  const [activeLanguageCode, setActiveLanguageCode] = useState<string>(() =>
+    location.state?.personal !== true ? 'uzsl' : location.state?.languageCode === 'uzsl' ? PERSONAL_UZSL_MODE : 'all');
   const [mirrorPreview, setMirrorPreview] = useState(() => {
     try {
       return localStorage.getItem('signal-camera-mirror') === 'true';
@@ -84,7 +87,8 @@ export function TalkPage() {
   const [pretrainedModelId, setPretrainedModelId] = useState<string | null>(() => {
     if (location.state?.personal === true) return null;
     try {
-      return localStorage.getItem('signal-pretrained-model');
+      const saved = localStorage.getItem('signal-pretrained-model');
+      return getModelsForLanguage(activeLanguageCode).some(model => model.enabled && model.id === saved) ? saved : null;
     } catch {
       return null;
     }
@@ -200,7 +204,7 @@ export function TalkPage() {
 
   // Update available pretrained models when language changes
   useEffect(() => {
-    const models = getModelsForLanguage(activeLanguageCode);
+    const models = activeLanguageCode === PERSONAL_UZSL_MODE ? [] : getModelsForLanguage(activeLanguageCode);
     setAvailablePretrainedModels(models);
     if (pretrainedModelId && !models.some((m) => m.id === pretrainedModelId)) {
       setPretrainedModelId(null);
@@ -341,10 +345,7 @@ export function TalkPage() {
   }, [pretrainedModelState, pretrainedModelId, trackingSnapshot]);
 
   // Build templates from signs
-  const activeSigns = useMemo(() => activeLanguageCode === 'uzsl' ? [] :
-    activeLanguageCode === 'all' ? signs :
-      signs.filter(sign => (sign.languageCode || PERSONAL_LANGUAGE_CODE) === activeLanguageCode),
-    [signs, activeLanguageCode]);
+  const activeSigns = useMemo(() => personalSignsForMode(signs, activeLanguageCode), [signs, activeLanguageCode]);
   const templates = useMemo(() => buildSignTemplates(activeSigns), [activeSigns]);
   const trainedTemplateCount = templates.filter(
     (template) => template.samples.length >= recognitionConfig.minSamples
@@ -631,6 +632,7 @@ export function TalkPage() {
                   }}
                   aria-label="Imo tilini tanlang"
                 >
+                  <option value={PERSONAL_UZSL_MODE}>UzSL · shaxsiy imolar</option>
                   <option value="all">O‘rgatilgan barcha imolar</option>
                   <option value={PERSONAL_LANGUAGE_CODE}>Shaxsiy / til belgilanmagan</option>
                   {SIGN_LANGUAGES.map((language) => (
@@ -733,7 +735,11 @@ export function TalkPage() {
         {activeLanguageCode === 'uzsl' ? <UzslSessionControls session={session} /> :
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="max-w-xl text-sm text-white/75">{pretrainedModelId ? 'Tanlangan model' :
-              'Shaxsiy lug‘at · Imoni bir yoki ikki qo‘l bilan ko‘rsating. Tugatgach qo‘llarni kadrdan chiqaring.'}</p>
+              <>
+                {activeLanguageCode === PERSONAL_UZSL_MODE
+                  ? 'Faqat shu qurilmadagi UzSL imolari · ' + trainedTemplateCount + ' ta tayyor.'
+                  : 'Shaxsiy lug‘at.'} Imoni bir yoki ikki qo‘l bilan ko‘rsating. Tugatgach qo‘llarni kadrdan chiqaring.
+              </>}</p>
             <button className="btn btn-accent" onClick={() => setPersonalCamera(value => !value)}>
               {personalCamera ? 'Kamerani o‘chirish' : 'Kamerani yoqish'}
             </button>
@@ -1048,7 +1054,7 @@ export function TalkPage() {
                 navigate(
                   activeLanguageCode === 'all' || activeLanguageCode === PERSONAL_LANGUAGE_CODE
                     ? '/my-signs'
-                    : `/my-signs?language=${encodeURIComponent(activeLanguageCode)}`
+                    : `/my-signs?language=${encodeURIComponent(personalLanguageForMode(activeLanguageCode))}`
                 )
               }
             >

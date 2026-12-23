@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { dictionaryDraft, spellingKey } from '../services/uzslWordActions';
+import { WordDialog } from '../components/WordDialog';
 import { useSignStore, type Sign } from '../store/signStore';
 import { PersonalSignPanel } from '../components/PersonalSignPanel';
 import { showSuccess, showError } from '../components/Toaster';
@@ -15,21 +17,37 @@ export function MySignsPage() {
   const { signs, loadSigns, createSign, updateSign, deleteSign, searchSigns } = useSignStore();
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [showCreateModal, setShowCreateModal] = useState(false);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const defaultLanguage = getSignLanguage(searchParams.get('language') ?? '')?.code ?? PERSONAL_LANGUAGE_CODE;
+  const [draft] = useState(() => defaultLanguage === 'uzsl' ? dictionaryDraft(location.state?.dictionaryWord) : null);
+  const [showCreateModal, setShowCreateModal] = useState(!!draft);
   const [editingSign, setEditingSign] = useState<Sign | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedSign = signs.find(item => item.id === selectedId);
   const [isRecording, setIsRecording] = useState(false);
 
-  // Form state
-  const [formData, setFormData] = useState({
-    label: '',
-    meaning: '',
-    category: 'general',
-    languageCode: SIGN_LANGUAGES.some((language) => language.code === searchParams.get('language'))
-      ? searchParams.get('language')!
-      : PERSONAL_LANGUAGE_CODE,
-  });
+  const emptyForm = { label: '', meaning: '', category: 'general', languageCode: defaultLanguage };
+  const [formData, setFormData] = useState(draft ?? emptyForm);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const matches = showCreateModal && formData.label.trim() ? signs.filter(sign =>
+    (sign.languageCode || PERSONAL_LANGUAGE_CODE) === formData.languageCode &&
+    spellingKey(sign.label) === spellingKey(formData.label)) : [];
+
+  // Consume a public dictionary link once. Reloading must not reopen a cancelled or saved draft.
+  useEffect(() => {
+    if (draft && location.state?.dictionaryWord) {
+      navigate(location.pathname + location.search, { replace: true, state: null });
+    }
+  }, [draft, location, navigate]);
+
+  const closeForm = () => {
+    setShowCreateModal(false);
+    setEditingSign(null);
+    setFormData(emptyForm);
+    setSaveError('');
+  };
 
   // Load signs on mount
   useEffect(() => {
@@ -45,6 +63,7 @@ export function MySignsPage() {
       return;
     }
 
+    setSaving(true);
     try {
       const newSign = await createSign(
         formData.label,
@@ -52,23 +71,20 @@ export function MySignsPage() {
         formData.category,
         formData.languageCode
       );
-      setShowCreateModal(false);
-      setFormData({
-        label: '',
-        meaning: '',
-        category: 'general',
-        languageCode: searchParams.get('language') || PERSONAL_LANGUAGE_CODE,
-      });
+      closeForm();
       setSelectedId(newSign.id);
       showSuccess(`Жест «${newSign.label}» создан`);
     } catch {
-      showError('Не удалось создать жест');
+      setSaveError('Не удалось создать жест. Проверьте свободное место и доступ к хранилищу браузера.');
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleUpdateSign = async () => {
     if (!editingSign || !formData.label.trim() || !formData.meaning.trim()) return;
 
+    setSaving(true);
     try {
       await updateSign(editingSign.id, {
         label: formData.label,
@@ -76,16 +92,12 @@ export function MySignsPage() {
         category: formData.category,
         languageCode: formData.languageCode,
       });
-      setEditingSign(null);
-      setFormData({
-        label: '',
-        meaning: '',
-        category: 'general',
-        languageCode: searchParams.get('language') || PERSONAL_LANGUAGE_CODE,
-      });
+      closeForm();
       showSuccess('Жест обновлён');
     } catch {
-      showError('Не удалось изменить жест');
+      setSaveError('Не удалось изменить жест. Проверьте свободное место и доступ к хранилищу браузера.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -122,17 +134,13 @@ export function MySignsPage() {
           <p className="text-white/65 mt-1">
             Личный словарь на этом устройстве. Ваши примеры не меняют общую модель UzSL.
           </p>
+          <Link to="/dictionary" className="mt-2 inline-block text-sm text-green-300 underline">Выбрать слово из словаря UzSL</Link>
         </div>
         <button
           className="btn btn-primary"
           disabled={isRecording}
           onClick={() => {
-            setFormData({
-              label: '',
-              meaning: '',
-              category: 'general',
-              languageCode: searchParams.get('language') || PERSONAL_LANGUAGE_CODE,
-            });
+            setFormData(emptyForm);
             setShowCreateModal(true);
           }}
         >
@@ -354,28 +362,15 @@ export function MySignsPage() {
 
       {/* Create/Edit Modal */}
       {(showCreateModal || editingSign) && (
-        <div
-          className="modal-overlay"
-          onClick={() => {
-            setShowCreateModal(false);
-            setEditingSign(null);
-            setFormData({
-              label: '',
-              meaning: '',
-              category: 'general',
-              languageCode: searchParams.get('language') || PERSONAL_LANGUAGE_CODE,
-            });
-          }}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="modal-title"
-        >
-          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-            <h3 id="modal-title" className="font-display font-bold text-heading-md mb-6">
+        <WordDialog titleId="modal-title" onDismiss={() => { if (!saving) closeForm(); }}>
+            <h3 id="modal-title" className="font-display font-bold text-heading-md mb-3 sm:mb-6">
               {editingSign ? 'Изменить жест' : 'Создать жест'}
             </h3>
 
-            <div className="space-y-4">
+            <fieldset className="min-w-0 space-y-2 sm:space-y-4" disabled={saving}>
+              {showCreateModal && formData.languageCode === 'uzsl' && <p className="text-sm text-white/75">
+                Проверьте текст. После создания жеста запишите свои примеры.
+              </p>}
               <div>
                 <label htmlFor="sign-label" className="label">
                   Название <span className="text-pink">*</span>
@@ -427,7 +422,7 @@ export function MySignsPage() {
                   ))}
                 </select>
                 <p className="text-micro text-white/50 mt-1">
-                  Выбор языка служит для фильтрации ваших примеров.
+                  Язык задаёт фильтр личных примеров.
                 </p>
               </div>
 
@@ -444,34 +439,27 @@ export function MySignsPage() {
                   {Object.entries(categories).map(([code, title]) => <option value={code} key={code}>{title}</option>)}
                 </select>
               </div>
-            </div>
+              {matches.length > 0 && <div className="space-y-2 rounded-lg border border-amber-300/40 p-3 text-sm">
+                <p>Такой жест уже есть. Откройте его или создайте свой вариант.</p>
+                {matches.map(sign => <button key={sign.id} type="button" className="block text-left text-green-300 underline"
+                  onClick={() => { closeForm(); setSelectedId(sign.id); }}>
+                  Открыть сохранённый жест {sign.label} · {sign.meaning} · примеров {sign.sampleCount}
+                </button>)}
+              </div>}
+              {saveError && <p role="alert" className="text-amber-200">{saveError}</p>}
+            </fieldset>
 
-            <div className="flex justify-end gap-3 mt-6 pt-4 border-t-2 border-white/15">
-              <button
-                className="btn btn-ghost"
-                onClick={() => {
-                  setShowCreateModal(false);
-                  setEditingSign(null);
-                  setFormData({
-                    label: '',
-                    meaning: '',
-                    category: 'general',
-                    languageCode: searchParams.get('language') || PERSONAL_LANGUAGE_CODE,
-                  });
-                }}
-              >
-                Отмена
-              </button>
+            <div className="flex flex-wrap justify-end gap-2 mt-3 pt-2 border-t-2 border-white/15">
+              <button className="btn btn-ghost" disabled={saving} onClick={closeForm}>Отмена</button>
               <button
                 className="btn btn-primary"
                 onClick={editingSign ? handleUpdateSign : handleCreateSign}
-                disabled={!formData.label.trim() || !formData.meaning.trim()}
+                disabled={saving || !formData.label.trim() || !formData.meaning.trim()}
               >
-                {editingSign ? 'Сохранить изменения' : 'Создать'}
+                {editingSign ? 'Сохранить изменения' : matches.length ? 'Создать вариант' : 'Создать'}
               </button>
             </div>
-          </div>
-        </div>
+        </WordDialog>
       )}
 
     </div>

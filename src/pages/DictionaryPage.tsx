@@ -1,5 +1,9 @@
 import { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
+import { WordDialog } from '../components/WordDialog';
+import { uniqueLabelIndex, wordTargets } from '../services/uzslWordActions';
+import baseline from '../data/uzslBaseline.json';
+import research from '../data/uzslResearch.json';
 import {
   COMPLETE_VOCABULARY,
   UZSL_50_WORDS,
@@ -15,6 +19,30 @@ import {
 } from '../data/uzslVocabulary';
 
 const PAGE_SIZE = 36;
+const researchIndex = uniqueLabelIndex(research.labels);
+
+function PracticeLinks({ word }: { word: UzSLEntry }) {
+  const targets = wordTargets(word, baseline.labels, researchIndex);
+  return <section className="mt-4 space-y-3 rounded-xl border border-white/15 p-3 text-sm" aria-label="Imoni sinash">
+    {targets.baseline !== null && <Link className="block font-semibold text-green-300 underline"
+      to={'/uzsl-clip?target=' + encodeURIComponent(targets.baseline)}>
+      Asosiy modelda tekshirish · 50 ta imo
+    </Link>}
+    {targets.research !== null && <div>
+      <Link className="block font-semibold text-amber-200 underline" to={'/uzsl-research?target=' + targets.research}>
+        Tajriba · {research.labels[targets.research]} so‘zini sinash
+      </Link>
+      <p className="mt-1 text-white/70">Faqat yozilishi mos keldi. Imo va ma’no mosligi tasdiqlanmagan.</p>
+    </div>}
+    <div>
+      <Link className="block font-semibold text-green-300 underline" to="/my-signs?language=uzsl"
+        state={{ dictionaryWord: { latin: word.latin, uzbek: word.uzbek } }}>
+        Shaxsiy UzSL lug‘atimga qo‘shish
+      </Link>
+      <p className="mt-1 text-white/70">Misollarni o‘zingiz yozasiz. Ular shu qurilmada qoladi.</p>
+    </div>
+  </section>;
+}
 
 type StatusFilter = UzSLRecognitionStatus | 'all';
 
@@ -71,9 +99,16 @@ export function DictionaryPage() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [page, setPage] = useState(1);
-  const [selectedEntry, setSelectedEntry] = useState<UzSLEntry | null>(null);
+  const [params, setParams] = useSearchParams();
+  const setSelectedEntry = (word: UzSLEntry | null) => {
+    const next = new URLSearchParams(params);
+    if (word) next.set('word', word.id);
+    else next.delete('word');
+    setParams(next, { replace: true });
+  };
   const [archiveWords, setArchiveWords] = useState<UzSLEntry[] | null>(null);
   const [archiveLoading, setArchiveLoading] = useState(false);
+  const [archiveError, setArchiveError] = useState(false);
 
   const allEntries = useMemo(() => {
     if (!archiveWords) return COMPLETE_VOCABULARY;
@@ -91,6 +126,8 @@ export function DictionaryPage() {
     return [...COMPLETE_VOCABULARY, ...extra];
   }, [archiveWords]);
 
+  const wordId = params.get('word');
+  const selectedEntry = wordId ? allEntries.find(entry => entry.id === wordId) : null;
   const stats = useMemo(() => computeVocabularyStats(allEntries), [allEntries]);
 
   const categoryCounts = useMemo(() => {
@@ -119,9 +156,12 @@ export function DictionaryPage() {
   const handleLoadArchive = async () => {
     if (archiveWords || archiveLoading) return;
     setArchiveLoading(true);
+    setArchiveError(false);
     try {
       const mod = await import('../data/uzbek-dictionary.json');
       setArchiveWords(mod.default as UzSLEntry[]);
+    } catch {
+      setArchiveError(true);
     } finally {
       setArchiveLoading(false);
     }
@@ -160,6 +200,14 @@ export function DictionaryPage() {
           asosiy klass ishlab chiqarish modelida o‘qitilgan.
         </p>
       </header>
+      {wordId && !selectedEntry && <div className="flex flex-wrap gap-3 text-sm" role="status">
+        {!archiveWords && /^uzdict_\d{5}$/.test(wordId) ?
+          <button className="text-green-300 underline" disabled={archiveLoading} onClick={handleLoadArchive}>
+            {archiveLoading ? 'Yuklanmoqda...' : 'So‘zni ko‘rish uchun arxivni yuklash'}
+          </button> : <p>Bu so‘z lug‘atda topilmadi.</p>}
+        <button className="underline" onClick={() => setSelectedEntry(null)}>Yopish</button>
+      </div>}
+      {archiveError && <p className="text-amber-200" role="alert">Arxiv yuklanmadi. Ulanishni tekshirib qayta urinib ko‘ring.</p>}
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
         <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4">
@@ -345,17 +393,7 @@ export function DictionaryPage() {
       </div>
 
       {selectedEntry && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="word-detail-title"
-          onClick={() => setSelectedEntry(null)}
-        >
-          <div
-            className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-white/15 bg-[#0c120e] p-6 text-white shadow-2xl"
-            onClick={(event) => event.stopPropagation()}
-          >
+        <WordDialog titleId="word-detail-title" onDismiss={() => setSelectedEntry(null)}>
             <div className="flex items-start justify-between gap-4">
               <div>
                 <div className="text-xs uppercase tracking-[0.2em] text-green-400">
@@ -392,6 +430,8 @@ export function DictionaryPage() {
                 ID: {selectedEntry.id}
               </span>
             </div>
+
+            <PracticeLinks word={selectedEntry} />
 
             <dl className="mt-5 space-y-3 text-sm">
               <div>
@@ -459,8 +499,7 @@ export function DictionaryPage() {
                 Kengaytirish va semantik grafda ko‘rish ↗
               </Link>
             </div>
-          </div>
-        </div>
+        </WordDialog>
       )}
     </section>
   );

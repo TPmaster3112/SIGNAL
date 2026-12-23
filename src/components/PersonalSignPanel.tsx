@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { PERSONAL_UZSL_MODE, personalSignsForMode } from '../data/signLanguages';
 import { useNavigate } from 'react-router-dom';
 import type { Landmark } from '../services/handTracking';
 import { PersonalVocabularyCheck } from './PersonalVocabularyCheck';
@@ -24,7 +25,9 @@ export function PersonalSignPanel({ sign, active, onActive, openSign }: {
   const attempt = useRef<AbortController|null>(null);
   const total = sign.samples.length;
   const paired = total ? sign.samples[0].landmarks[0].length === 42 : twoHands;
-  const trained = signs.filter(item => item.samples.length >= required);
+  const uzsl = sign.languageCode === 'uzsl';
+  const vocabulary = useMemo(() => personalSignsForMode(signs, uzsl ? PERSONAL_UZSL_MODE : 'all'), [signs, uzsl]);
+  const trained = vocabulary.filter(item => item.samples.length >= required);
   const canTest = total >= required;
   const hasAlternative = trained.some(item => item.id !== sign.id &&
     item.samples[0]?.landmarks[0]?.length === (paired ? 42 : 21));
@@ -95,6 +98,7 @@ export function PersonalSignPanel({ sign, active, onActive, openSign }: {
       <label><input type="radio" name="hands" checked={!paired} onChange={() => setTwoHands(false)} /> Одна рука</label>
       <label><input type="radio" name="hands" checked={paired} onChange={() => setTwoHands(true)} /> Две руки</label>
     </fieldset>
+    {testing && uzsl && <p className="text-white/75">Сравниваем только с личными жестами UzSL на этом устройстве.</p>}
     {testing && canTest && !hasAlternative && <p className="text-amber-200">
       Пока можно проверить сходство только с этим жестом. Чтобы различать жесты, добавьте другой с тем же числом рук.
     </p>}
@@ -113,13 +117,15 @@ export function PersonalSignPanel({ sign, active, onActive, openSign }: {
         </li>)}
       </ul>
     </div>}
-    {testing && <PersonalVocabularyCheck signs={signs} config={config} active={active}
+    {testing && <PersonalVocabularyCheck signs={vocabulary} uzsl={uzsl} config={config} active={active}
       openSign={id => {
         setFeedback('');
         setTesting(false);
         openSign(id);
       }} />}
     {total >= required && <button disabled={active} className="btn btn-outline btn-sm"
-      onClick={() => navigate('/talk', {state: {personal: true}})}>Открыть личный словарь в разговоре</button>}
+      onClick={() => navigate('/talk', {state: {personal: true, languageCode: sign.languageCode}})}>
+      {uzsl ? 'Открыть мои жесты UzSL в разговоре' : 'Открыть личный словарь в разговоре'}
+    </button>}
   </div>;
 }
