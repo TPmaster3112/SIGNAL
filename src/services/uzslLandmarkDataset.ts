@@ -63,7 +63,7 @@ export interface UzslLandmarkUtterance {
   sessionId: string;
   consentConfirmed: true;
   /** Evaluation-only captures can never enter the training intake. Legacy exports are candidates only. */
-  purpose?: 'collection' | 'research-evaluation';
+  purpose?: 'collection' | 'research-evaluation' | 'baseline-evaluation';
   source: 'SIGNAL browser landmark recorder';
   boundaryMethod: 'human-marked';
   nominalSampleRateHz: 10;
@@ -116,7 +116,7 @@ export function validateUzslLandmarkDataset(value: unknown): string[] {
     if (typeof utterance.sessionId !== 'string' || !/^[A-Za-z0-9_-]{3,60}$/.test(utterance.sessionId)) errors.push(`${prefix}.sessionId is required`);
     if (utterance.language !== 'uzsl') errors.push(`${prefix}.language must be uzsl`);
     if ((utterance.purpose !== undefined && utterance.purpose !== 'collection' &&
-         utterance.purpose !== 'research-evaluation') || utterance.purpose !== firstPurpose) {
+         utterance.purpose !== 'research-evaluation' && utterance.purpose !== 'baseline-evaluation') || utterance.purpose !== firstPurpose) {
       errors.push(`${prefix} invalid or mixed recording purpose`);
     }
     if (utterance.consentConfirmed !== true) errors.push(`${prefix}.consentConfirmed must be true`);
@@ -183,7 +183,7 @@ export function validateUzslLandmarkDataset(value: unknown): string[] {
       } else if (segment.kind === 'sign') {
         const signFrames = utterance.frames.slice(segment.startFrame, segment.endFrame);
         if (signFrames.length < 8) errors.push(`${prefix}.segments[${segmentIndex}] sign needs at least 8 frames`);
-        if (utterance.purpose !== 'research-evaluation' && !hasSampledFaceReference(signFrames)) {
+        if (utterance.purpose !== 'research-evaluation' && utterance.purpose !== 'baseline-evaluation' && !hasSampledFaceReference(signFrames)) {
           errors.push(`${prefix}.segments[${segmentIndex}] missing face landmark 17 reference`);
         }
         const visible = signFrames.filter((frame) => frame?.handCount > 0).length;
@@ -232,7 +232,7 @@ export function selectSignFrames(draft: UzslLandmarkUtterance, range: UzslFrameR
   if (visible < 8 || visible < frames.length * .75) {
     throw new Error('Руки должны быть видны минимум в 8 кадрах и в 75% выбранного отрезка.');
   }
-  if (draft.purpose !== 'research-evaluation' && !hasSampledFaceReference(frames)) {
+  if (draft.purpose !== 'research-evaluation' && draft.purpose !== 'baseline-evaluation' && !hasSampledFaceReference(frames)) {
     throw new Error(MISSING_FACE_REFERENCE);
   }
   const selected = {
@@ -578,7 +578,7 @@ export function generateUzslDatasetReadinessReport(
   );
 
   const blockingReasons: string[] = validateUzslLandmarkDataset(dataset);
-  if (dataset.utterances.some(row => row?.purpose === 'research-evaluation')) {
+  if (dataset.utterances.some(row => row?.purpose === 'research-evaluation' || row?.purpose === 'baseline-evaluation')) {
     blockingReasons.push('Evaluation-only recordings must never enter training');
   }
   if (!manifest) blockingReasons.push('A reviewed class manifest is required');

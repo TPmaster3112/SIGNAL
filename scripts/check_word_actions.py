@@ -59,6 +59,21 @@ def check(page, url, width, report):
           return (data?.state?.signs?.length ?? 0) === n;
         }""", arg=n)
 
+    # Open a result using only the keyboard. Closing must restore the opener,
+    # not document.body (which restarts keyboard navigation at the page header).
+    go("dictionary")
+    card = page.get_by_role("button", name=re.compile(r"\bBahor\b"))
+    card.wait_for()
+    card.focus()
+    card.press("Enter")
+    dialog.get_by_text("ID: bahor", exact=True).wait_for()
+    assert dialog.evaluate("el => el.contains(document.activeElement)")
+    page.keyboard.press("Escape")
+    dialog.wait_for(state="hidden")
+    page.wait_for_function("document.activeElement?.tagName === 'BUTTON' && document.activeElement.textContent.includes('Bahor')")
+    assert card.evaluate("el => el === document.activeElement")
+    print(width, "Dictionary keyboard opener focus restored.")
+
     word("bahor")
     assert clip.get_attribute("href") == "#/uzsl-clip?target=bahor"
     clip.click()
@@ -80,6 +95,9 @@ def check(page, url, width, report):
     page.keyboard.press("Escape")
     dialog.wait_for(state="hidden")
     assert "word=" not in page.url
+    search = page.get_by_label("Lug‘atdan so‘z qidirish", exact=True)
+    page.wait_for_function("document.activeElement?.getAttribute('type') === 'search'")
+    assert search.evaluate("el => el === document.activeElement")
     go("uzsl-research?target=-1")
     text("Поиск по меткам и самопроверка").wait_for()
     word("rahmat")

@@ -205,3 +205,31 @@ test('research quality counts either hand once per frame without rounding the 75
   assert.equal(api.motionQuality([...Array(7).fill(left), missing]).issue, 'hands');
   assert.throws(() => buildMotion([...atLimit, missing]), /Руки/);
 });
+
+test('baseline independent report verifies coverage, both accuracy denominators and model separation', () => {
+  const base = require('../src/data/uzslBaseline.json');
+  const digest = createHash('sha256').update(JSON.stringify(base.labels)).digest('hex');
+  const report = {
+    schema:'signal.uzsl.baseline-evaluation', schemaVersion:1, scope:'isolated_baseline_signs',
+    checkpointSha256:base.sha256, graphSha256:base.graphSha256, outputLabelsSha256:digest,
+    reviewSha256:'a'.repeat(64), preprocessingSha256:'b'.repeat(64), workerSha256:'c'.repeat(64),
+    trainingPermitted:false, promotionPermitted:false, participants:1,participantsWithScoredKnownSigns:1,
+    knownScored:1,unusable:1,hitsAtOne:1,hitsAtThree:1,topOneRate:1,topThreeRate:1,
+    participantMeanTopOneRate:1,participantMeanTopThreeRate:1,outsideCatalogScored:0,
+    automaticUnknownRejection:false,outsideCatalogWithSuggestions:0, perClass:{
+      bahor:{outputIndex:1,word:'bahor',participants:1,attempted:2,scored:1,unusable:1,
+        hitsAtOne:1,hitsAtThree:1,precision:1,recall:1,f1:1,topThreeRate:1,
+        firstChoices:[{outputIndex:1,word:'bahor',count:1}]}
+    },
+    knownAttempted:2, knownUnusable:1, endToEndTopOneRate:.5, endToEndTopThreeRate:.5,
+    coveredBaselineClasses:1, baselineClassCount:50,
+  };
+  const check = value => reports.validateBaselineReport(value, base, digest);
+  assert.deepEqual(check(report), []);
+  assert.ok(reports.validateResearchReport(report,base,digest).length);
+  for (const update of [{knownAttempted:1},{knownUnusable:0},{endToEndTopOneRate:1},{endToEndTopThreeRate:1},
+      {coveredBaselineClasses:2},{baselineClassCount:1456},{checkpointSha256:spec.sha256},
+      {schema:'signal.uzsl.research-evaluation'},{frames:[]},{trainingPermitted:true}]) {
+    assert.ok(check({...report,...update}).length);
+  }
+});

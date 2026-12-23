@@ -1,5 +1,5 @@
 import modelRegistryJson from '../data/uzslModelRegistry.json';
-import { UZSL_50_WORDS } from '../data/uzslVocabulary';
+import { UZSL_50_WORDS } from '../data/uzslBaselineVocabulary';
 import { BASELINE_CHECKPOINT_SHA256 } from './uzslExpansionEngine';
 import { validateEvaluationReport } from './uzslEvaluation';
 import type {

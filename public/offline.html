@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101713">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>SIGNAL — Matnli muloqot</title>
+<style>
+:root { color-scheme:dark; font: 18px/1.5 system-ui,sans-serif; background:#101713; color:#f1fff4 }
+* { box-sizing:border-box }
+body { margin:auto; padding:20px; max-width:760px }
+header { display:flex; align-items:center; flex-wrap:wrap; gap:12px; justify-content:space-between }
+a { color:#b3f8be; text-decoration:underline }
+h1 { line-height:1.15; font-size:clamp(1.8rem,6vw,2.6rem); margin:18px 0 8px }
+p { margin:8px 0 16px; color:#d2ddd4 }
+textarea { width:100%; min-height:120px; resize:vertical; font:inherit; border:2px solid #86ac8f; color:inherit; background:#1c2820; padding:12px; border-radius:12px }
+button { font:inherit; color:inherit; border:1px solid #759e7f; background:#24362a; border-radius:12px; min-height:48px; padding:10px 14px; cursor:pointer }
+button:focus-visible,textarea:focus-visible,a:focus-visible { outline:3px solid #afffb9; outline-offset:3px }
+.actions { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 }
+#show { background:#b3f8be; color:#132418; font-weight:700 }
+.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:10px }
+.cards button { text-align:left }
+dialog { max-width:min(94vw,680px); width:100%; max-height:90dvh; color:#132418; background:#eaffed; border:0; padding:24px; border-radius:18px }
+dialog::backdrop { background:#000c }
+#large { font-size:clamp(28px,7vw,64px); font-weight:650; white-space:pre-wrap; overflow-wrap:anywhere; color:#132418 }
+dialog button { color:white; background:#132418 }
+small { color:#c5d8c9 }
+</style>
+</head>
+<body>
+<header><strong>SIGNAL · OFFLINE</strong><a href="./">Internet bo‘lsa, ilovaga qaytish ↗</a></header>
+<main>
+<h1>Matn orqali muloqot</h1>
+<p>Internet yoki kamera bo‘lmasa, tayyor iborani tanlang yoki o‘zingiz yozing. Bu sahifa imo tilini tanimaydi; favqulodda xizmatga avtomatik xabar yubormaydi.</p>
+<label for="phrase">Matningiz</label>
+<textarea id="phrase" rows="4" maxlength="500" autocomplete="off" placeholder="Bu yerga yozing…"></textarea>
+<div class="actions">
+<button id="show" type="button" disabled>Katta qilib ko‘rsatish</button>
+<button id="clear" type="button" disabled>Tozalash</button>
+</div>
+<h2>Tayyor iboralar</h2>
+<div class="cards" id="cards">
+<button type="button">Gapira olmayman</button>
+<button type="button">Men kar/zaif eshitaman</button>
+<button type="button">Iltimos, yozib bering</button>
+<button type="button">Iltimos, sekinroq gapiring</button>
+<button type="button">Tushunmadim</button>
+<button type="button">Iltimos, menga yordam bering</button>
+<button type="button">Ha</button><button type="button">Yo‘q</button>
+<button type="button">Rahmat</button><button type="button">Kechirasiz</button>
+<button type="button">Hojatxona qayerda?</button>
+<button type="button">Iltimos, suv bering</button>
+<button type="button">Menga shifokor kerak</button>
+<button type="button">Tez yordam chaqiring</button>
+<button type="button">Iltimos, oilamga qo‘ng‘iroq qiling</button>
+</div>
+<p><small>Matn shu sahifada qoladi. Sahifa yopilganda matn o‘chadi. Internet uzilishidan oldin SIGNAL va shu sahifani oching. Oflayn kesh brauzerda ishlashi kerak; brauzer uni o‘chirishi mumkin.</small></p>
+</main>
+<dialog id="display" aria-label="Suhbatdoshingizga ko‘rsatish"><p id="large"></p><button id="close" type="button">Yopish</button></dialog>
+<script>
+const phrase = document.getElementById('phrase');
+const show = document.getElementById('show');
+const clear = document.getElementById('clear');
+const dialog = document.getElementById('display');
+const large = document.getElementById('large');
+function update() {
+  show.disabled = !phrase.value.trim();
+  clear.disabled = !phrase.value;
+}
+phrase.addEventListener('input', update);
+document.getElementById('cards').addEventListener('click', event => {
+  if (event.target.tagName !== 'BUTTON') return;
+  phrase.value = event.target.textContent;
+  update();
+  show.focus();
+});
+show.addEventListener('click', () => {
+  const text = phrase.value.trim();
+  if (!text) return;
+  large.textContent = text;
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+});
+document.getElementById('close').addEventListener('click', () => {
+  if (typeof dialog.close === 'function') dialog.close();
+  else dialog.removeAttribute('open');
+  large.textContent = '';
+});
+dialog.addEventListener('close', () => { large.textContent = ''; });
+clear.addEventListener('click', () => { phrase.value = ''; large.textContent = ''; update(); phrase.focus(); });
+window.addEventListener('pagehide', () => { phrase.value = ''; large.textContent = ''; update(); });
+update();
+</script>
+</body>
+</html>

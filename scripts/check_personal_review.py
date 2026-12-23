@@ -23,8 +23,16 @@ def sign(index, width=21, count=5):
 
 def check(page, url):
     errors, network, jobs = [], [], []
-    page.set_default_timeout(10000)
+    page.set_default_timeout(30000)
     page.add_init_script("navigator.mediaDevices.getUserMedia=async()=>{window.opened=true;throw Error('test')}")
+    # Observe the application asking the real browser to terminate its worker.
+    # Chrome's DevTools close event can trail terminate() on slower systems.
+    page.add_init_script("""window.testWorkerTerminations = 0;
+      const terminate = Worker.prototype.terminate;
+      Worker.prototype.terminate = function() {
+        window.testWorkerTerminations++;
+        return terminate.call(this);
+      };""")
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on("websocket", lambda _: network.append("ws"))
     page.on("request", lambda r: network.append(r.method) if r.method != "GET" or
@@ -44,6 +52,19 @@ def check(page, url):
         page.goto(url+"#/my-signs")
         button("Открыть жест Fixture 0").click()
         button("Проверка").click()
+
+    page.goto(url+"#/my-signs")
+    opener = button("Новый жест")
+    opener.wait_for()
+    opener.focus()
+    opener.press("Enter")
+    dialog = page.get_by_role("dialog")
+    dialog.wait_for()
+    page.keyboard.press("Escape")
+    dialog.wait_for(state="hidden")
+    page.wait_for_function("document.activeElement?.tagName === 'BUTTON' && document.activeElement.textContent.includes('Новый жест')")
+    assert opener.evaluate("el => el === document.activeElement")
+    print("Personal sign create dialog restores keyboard focus after cancel.")
 
     compare = button("Сравнить сохранённые примеры")
     add([sign(0), sign(1, 42)], 2)
@@ -69,14 +90,18 @@ def check(page, url):
     before = page.evaluate("localStorage.getItem('signal-signs-storage')")
     with page.expect_worker() as first:
         compare.click()
-    with first.value.expect_event("close", timeout=3000):
+    before_cancel = page.evaluate("window.testWorkerTerminations")
+    with first.value.expect_event("close", timeout=15000):
         button("Отменить проверку").click()
+        page.wait_for_function("n => window.testWorkerTerminations > n", arg=before_cancel, timeout=5000)
     text("Проверка отменена. Данные не изменились.").wait_for()
     with page.expect_worker() as second:
         compare.click()
     button("Отменить проверку").wait_for()
-    with second.value.expect_event("close", timeout=3000):
+    before_navigation = page.evaluate("window.testWorkerTerminations")
+    with second.value.expect_event("close", timeout=15000):
         button("Открыть жест Fixture 1").click()
+        page.wait_for_function("n => window.testWorkerTerminations > n", arg=before_navigation, timeout=5000)
     page.get_by_role("heading", name="Fixture 1", exact=True).wait_for()
     assert not page.get_by_role("progressbar", name="Ход сравнения").count()
     assert page.evaluate("localStorage.getItem('signal-signs-storage')") == before

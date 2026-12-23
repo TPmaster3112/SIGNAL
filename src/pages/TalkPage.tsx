@@ -1,5 +1,5 @@
 import { useMemo, useEffect, useRef, useState, useCallback } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { cameraService } from '../services/camera';
 import type { CameraDevice } from '../services/camera';
 import { handTrackingService } from '../services/handTracking';
@@ -644,6 +644,12 @@ export function TalkPage() {
                 </select>
                 {activeLanguageCode !== 'uzsl' && <span className="text-micro">{activeSigns.length} ta saqlangan</span>}
               </label>
+              {activeLanguageCode === 'uzsl' && <Link to="/uzsl-clip" className="text-sm text-green-300 underline underline-offset-4">
+                Imolar orqali ibora tuzish →
+              </Link>}
+              <a href={import.meta.env.BASE_URL + 'offline.html'} className="text-sm text-green-300 underline underline-offset-4">
+                Internetsiz matnli muloqot →
+              </a>
               {availablePretrainedModels.length > 0 && (
                 <label className="flex flex-wrap items-center gap-2 min-w-0 max-w-full sm:ml-4 sm:border-l sm:border-white/15 sm:pl-4">
                   <span>Tayyor model</span>

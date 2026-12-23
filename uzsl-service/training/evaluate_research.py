@@ -52,7 +52,7 @@ def template(dataset, classes):
     }
 
 
-def validate_review(review, expected):
+def validate_review(review, expected, labels=LABELS):
     _require(isinstance(review, dict) and set(review) == set(expected), "Expected a research evaluation review")
     _require(review.get("status") == "approved_for_evaluation" and review.get("sourceVerified") is True
              and review.get("independentCollectionConfirmed") is True and _code(review.get("reviewedBy"))
@@ -88,8 +88,8 @@ def validate_review(review, expected):
         if item["status"] == "outside_catalog":
             _require(index is None and item["word"] == "", "Out-of-catalog sign cannot have a model label")
         else:
-            _require(item["status"] == "matched" and type(index) is int and 0 <= index < len(LABELS)
-                     and item["word"] == LABELS[index] and index not in used,
+            _require(item["status"] == "matched" and type(index) is int and 0 <= index < len(labels)
+                     and item["word"] == labels[index] and index not in used,
                      "An explicit, unique index and its exact external label are required")
             used.add(index)
         output_ids[code] = index
@@ -136,7 +136,7 @@ def rate(numerator, denominator):
     return numerator / denominator if denominator else None
 
 
-def summarize(mapping, observations):
+def summarize(mapping, observations, labels=LABELS):
     """Score at the annotated boundary. Quality failures and outside-catalog signs stay separate."""
     stats = {key: Counter() for key in mapping}
     first_choices = {key: Counter() for key in mapping}
@@ -156,7 +156,7 @@ def summarize(mapping, observations):
             totals["unusable"] += 1
             continue
         _require(isinstance(top, list) and len(top) == 3 and
-                 all(type(i) is int and 0 <= i < len(LABELS) for i in top)
+                 all(type(i) is int and 0 <= i < len(labels) for i in top)
                  and len(set(top)) == 3, "Invalid model response")
         votes[top[0]] += 1
         first_choices[key][top[0]] += 1
@@ -176,13 +176,13 @@ def summarize(mapping, observations):
         recall = rate(row["first"], row["scored"])
         f1 = rate(2 * row["first"], votes[index] + row["scored"]) if row["scored"] else None
         scores[key] = {
-            "outputIndex": index, "word": LABELS[index] if index is not None else None,
+            "outputIndex": index, "word": labels[index] if index is not None else None,
             "participants": len(by_class[key]), "attempted": row["attempted"], "scored": scored,
             "unusable": row["unusable"], "hitsAtOne": row["first"] if index is not None else None,
             "hitsAtThree": row["topThree"] if index is not None else None,
             "precision": precision, "recall": recall, "f1": f1,
             "topThreeRate": rate(row["topThree"], row["scored"]),
-            "firstChoices": [{"outputIndex": i, "word": LABELS[i], "count": n}
+            "firstChoices": [{"outputIndex": i, "word": labels[i], "count": n}
                              for i, n in first_choices[key].most_common()],
         }
     def balanced(key):

@@ -46,6 +46,9 @@ export function LandingPage() {
               {/* Border glow on hover */}
               <span className="absolute inset-0 rounded-full bg-gradient-to-r from-green-400 via-emerald-400 to-lime-400 opacity-0 group-hover:opacity-100 transition-opacity duration-300 blur-[2px]" />
             </Link>
+            <a href={import.meta.env.BASE_URL + 'offline.html'} className="btn btn-outline btn-lg w-full sm:w-auto">
+              Internetsiz matnli muloqot
+            </a>
           </div>
         </div>
       </main>

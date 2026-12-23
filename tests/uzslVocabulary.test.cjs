@@ -51,6 +51,16 @@ const inference = loadTypeScript(
   [['import.meta.env', '({})']]
 );
 
+test('lightweight baseline module is identical to the dictionary export and has no expanded data dependency', () => {
+  const file = path.join(root, 'src', 'data', 'uzslBaselineVocabulary.ts');
+  const source = fs.readFileSync(file, 'utf8');
+  assert.ok(!source.includes('uzslExpandedLexicon') && !source.includes('uzslVocabulary.ts'));
+  const light = loadTypeScript(file);
+  assert.deepEqual(light.UZSL_50_WORDS, vocabulary.UZSL_50_WORDS);
+  assert.deepEqual([...light.BASELINE_50_IDS], [...vocabulary.BASELINE_50_IDS]);
+  assert.deepEqual(light.UZSL_50_WORDS.map(w => w.id), Object.keys(inference.UZSL_LABELS));
+});
+
 test('trained UzSL vocabulary IDs exactly match the inference model output labels', () => {
   assert.equal(vocabulary.UZSL_50_WORDS.length, 50);
   assert.deepEqual(

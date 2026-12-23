@@ -267,3 +267,15 @@ test('hand counts follow x/y used by the recognizer, without depth or float32 un
   assert.equal(loaded.exports.handSlotCount(v),2);
   assert.deepEqual(validateUzslLandmarkDataset(data),[]);
 });
+
+test('baseline evaluation is a separate non-training consent scope, not research evaluation', () => {
+  const dataset = fixture();
+  dataset.utterances[0].purpose = 'baseline-evaluation';
+  for (const frame of dataset.utterances[0].frames) frame.landmarks.splice(51,2,0,0);
+  assert.deepEqual(validateUzslLandmarkDataset(dataset), []);
+  const mixed = structuredClone(dataset);
+  mixed.utterances.push({...fixture().utterances[0], id:'other', purpose:'research-evaluation'});
+  assert.match(validateUzslLandmarkDataset(mixed).join(' '),/purpose/);
+  const report=generateUzslDatasetReadinessReport(dataset);
+  assert.ok(report.blockingReasons.some(reason=>/never enter training/.test(reason)));
+});

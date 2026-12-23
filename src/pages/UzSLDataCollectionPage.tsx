@@ -8,7 +8,7 @@ import { readAndValidateJsonFile } from '../services/uzslJsonIo';
 import { cameraService } from '../services/camera';
 import { handTrackingService, type HandTrackingResult } from '../services/handTracking';
 import { hasShoulderScale, normalizeFrame } from '../services/research/motion';
-import { UZSL_50_WORDS } from '../data/uzslVocabulary';
+import { UZSL_50_WORDS } from '../data/uzslBaselineVocabulary';
 import {
   buildUzslLandmarkDataset,
   hasFaceReference,
@@ -36,7 +36,11 @@ const BASE_CLASS_IDS = BASE_CLASSES.map(({ id }) => id);
 
 export default function UzSLDataCollectionPage() {
   const [params] = useSearchParams();
-  const [forEvaluation, setForEvaluation] = useState(() => params.get('purpose') === 'research-evaluation');
+  const [purpose, setPurpose] = useState<'collection' | 'research-evaluation' | 'baseline-evaluation'>(() =>
+    params.get('purpose') === 'baseline-evaluation' ? 'baseline-evaluation' :
+      params.get('purpose') === 'research-evaluation' ? 'research-evaluation' : 'collection');
+  const forEvaluation = purpose !== 'collection';
+  const baselineEvaluation = purpose === 'baseline-evaluation';
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const manifestInputRef = useRef<HTMLInputElement>(null);
@@ -308,7 +312,7 @@ export default function UzSLDataCollectionPage() {
       participantId: participantId.trim(),
       sessionId: sessionId.trim(),
       consentConfirmed: true,
-      purpose: forEvaluation ? 'research-evaluation' : 'collection',
+      purpose,
       source: 'SIGNAL browser landmark recorder',
       boundaryMethod: 'human-marked',
       nominalSampleRateHz: 10,
@@ -446,10 +450,10 @@ export default function UzSLDataCollectionPage() {
           <p className="text-sm text-white/55" aria-live="polite">
             {tracking ? `Кадр отслеживания готов · обнаружено рук: ${tracking.hands.length}` : 'Ожидание камеры и MediaPipe…'}
           </p>
-          {!forEvaluation && tracking?.signVector && <p role="status" className="text-sm text-white/80">
+          {(!forEvaluation || baselineEvaluation) && tracking?.signVector && <p role="status" className="text-sm text-white/80">
             {hasFaceReference(tracking.signVector) ? 'Ориентир лица виден.' : MISSING_FACE_REFERENCE}
           </p>}
-          {forEvaluation && tracking?.signVector && <p role="status" className="text-sm text-white/80">
+          {purpose === 'research-evaluation' && tracking?.signVector && <p role="status" className="text-sm text-white/80">
             {hasShoulderScale(normalizeFrame(tracking.signVector)) ? 'Плечи отслеживаются.'
               : 'Покажите оба плеча. Для оценки модели расстояние между ними должно определяться минимум в 75% кадров жеста.'}
           </p>}
@@ -523,15 +527,16 @@ export default function UzSLDataCollectionPage() {
           )}
           <label className="block space-y-1 text-sm text-white/75">
             Назначение записи
-            <select className="input w-full" value={forEvaluation ? 'research-evaluation' : 'collection'}
+            <select className="input w-full" value={purpose}
               disabled={isRecording || drafts.length > 0 || consentConfirmed}
-              onChange={event => { resetPlan(); setForEvaluation(event.target.value === 'research-evaluation'); }}>
+              onChange={event => { resetPlan(); setPurpose(event.target.value as typeof purpose); }}>
               <option value="collection">Сбор для последующего рассмотрения</option>
               <option value="research-evaluation">Только проверка модели с 1 456 метками</option>
+              <option value="baseline-evaluation">Только независимая проверка 50 базовых жестов</option>
             </select>
           </label>
           {forEvaluation && <p className="text-sm text-green-200">
-            Эти записи можно использовать только для проверки внешней модели. Обучение по ним заблокировано.
+            Эти записи можно использовать только для проверки {baselineEvaluation ? 'основной модели на 50 жестов' : 'внешней модели'}. Обучение по ним заблокировано.
             Сохраняйте их отдельно от набора для обучения.
           </p>}
           <label className="flex gap-3 text-sm leading-relaxed text-white/70">
@@ -541,7 +546,7 @@ export default function UzSLDataCollectionPage() {
               if (!event.target.checked) setCameraEnabled(false);
             }} className="mt-1 accent-green-400" />
             {forEvaluation
-              ? 'Участник дал явное согласие на запись координат и локальную проверку внешней модели без обучения.'
+              ? `Участник дал явное согласие на запись координат и локальную проверку ${baselineEvaluation ? 'основной модели на 50 жестов' : 'внешней модели'} без обучения.`
               : 'Участник дал явное информированное согласие на локальную запись координат для исследования и возможного обучения.'}
           </label>
           {currentSegmentKind === 'sign' && currentDefinition?.description &&
@@ -619,10 +624,11 @@ export default function UzSLDataCollectionPage() {
       </section>
 
       {pending && <UzslSequenceReview frames={pending.frames} segments={[]} pendingGloss={pending.gloss}
-        forEvaluation={forEvaluation} onClose={() => setPending(null)} onConfirm={confirmSelection} />}
+        forEvaluation={forEvaluation} baselineEvaluation={baselineEvaluation} onClose={() => setPending(null)} onConfirm={confirmSelection} />}
       {previewDraft && <UzslSequenceReview frames={previewDraft.recording.frames}
         segments={previewDraft.recording.segments} initial={previewDraft.selection}
-        forEvaluation={previewDraft.recording.purpose === 'research-evaluation'}
+        forEvaluation={previewDraft.recording.purpose === 'research-evaluation' || previewDraft.recording.purpose === 'baseline-evaluation'}
+        baselineEvaluation={previewDraft.recording.purpose === 'baseline-evaluation'}
         onClose={() => setPreviewDraftId(null)}
         onConfirm={consentConfirmed && previewDraft.recording.segments.length === 1 &&
           previewDraft.recording.segments[0].kind === 'sign' ? confirmSelection : undefined} />}

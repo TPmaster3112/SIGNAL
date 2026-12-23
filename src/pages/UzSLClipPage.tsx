@@ -5,6 +5,8 @@ import spec from '../data/uzslBaseline.json';
 import { openBaselineGraph } from '../services/uzslBrowserModel';
 import { clipStats, clipSuggestions, clipWindow, type ClipFrame } from '../services/uzslClip';
 import { useRemoteClip } from '../hooks/useRemoteClip';
+import { baselineSelfCheckReport, recordBaselineSelfCheck, type BaselineSelfCheck } from '../services/uzslBaselineSelfCheck';
+import { appendUzslWord, PHRASE_LIMIT } from '../services/uzslPhrase';
 import { UZSL_SERVER, uzslDisplayName } from '../services/uzslInference';
 
 type Model = Awaited<ReturnType<typeof openBaselineGraph>>;
@@ -21,6 +23,9 @@ export default function UzSLClipPage() {
   const [error, setError] = useState('');
   const [result, setResult] = useState<Result | null>(null);
   const [pending, setPending] = useState<ClipStats | null>(null);
+  const [phrase, setPhrase] = useState('');
+  const [phraseNotice, setPhraseNotice] = useState('');
+  const [selfCheck, setSelfCheck] = useState<BaselineSelfCheck | null>(null);
   const resetRemote = useCallback(() => {
     setPending(null);
     setResult(null);
@@ -32,6 +37,7 @@ export default function UzSLClipPage() {
   const labels = contract?.labels ?? spec.labels;
   const choosing = phase === 'idle' && state !== 'ready';
   const locked = active || phase === 'pending' || phase === 'sending' || phase === 'connecting';
+  const selfCheckReport = selfCheck === null ? null : baselineSelfCheckReport(selfCheck);
 
   useEffect(() => () => {
     controller.current?.abort();
@@ -68,7 +74,10 @@ export default function UzSLClipPage() {
     }
     if (!model.current) throw new Error('Сначала загрузите модель.');
     const ids = clipSuggestions(await model.current.predict(clipWindow(frames)));
-    if (!controller.current?.signal.aborted) setResult({ ids, ...stats });
+    if (!controller.current?.signal.aborted) {
+      setResult({ ids, ...stats });
+      setSelfCheck(previous => previous === null ? null : recordBaselineSelfCheck(previous, target, ids));
+    }
   }
 
   async function confirmUpload() {
@@ -78,6 +87,37 @@ export default function UzSLClipPage() {
       setResult({ids, ...pending});
       setPending(null);
     }
+  }
+
+  function addToPhrase(id: number) {
+    if (locked || !result?.ids.includes(id) || !labels[id]) return;
+    const next = appendUzslWord(phrase, uzslDisplayName(labels[id]));
+    if (next === null) { setPhraseNotice('Фраза слишком длинная. Сократите её перед добавлением.'); return; }
+    setPhrase(next);
+    setPhraseNotice('Слово добавлено.');
+    setResult(null);
+  }
+
+  async function copyPhrase() {
+    try {
+      await navigator.clipboard.writeText(phrase);
+      setPhraseNotice('Фраза скопирована.');
+    } catch {
+      setPhraseNotice('Не удалось скопировать автоматически. Выделите текст вручную.');
+    }
+  }
+
+  function downloadSelfCheck() {
+    if (!selfCheckReport?.totals.attempts) return;
+    const blob = new Blob([JSON.stringify(selfCheckReport, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'signal-baseline-self-check.json';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function closeLocal() {
@@ -165,13 +205,57 @@ export default function UzSLClipPage() {
             <ol className="space-y-2">{result.ids.map((id, index) =>
               <li key={id} className="rounded-xl border border-white/15 p-3">
                 <span className="mr-3 font-mono text-green-300">{index + 1}</span>{uzslDisplayName(labels[id])}
+                <button type="button" className="btn btn-outline btn-sm mt-2 block w-full" disabled={locked}
+                  aria-label={`Добавить ${uzslDisplayName(labels[id])} в фразу`}
+                  onClick={() => addToPhrase(id)}>Добавить в фразу</button>
               </li>)}</ol>
             <p className="mt-3 text-sm text-white/65">Кадров с рукой · {result.visible} из {result.count} · {(result.duration / 1000).toFixed(1)} с</p>
           </> : <p className="text-white/65">Три подсказки появятся после завершения жеста.</p>}
         </div>
         {result && <button className="text-sm underline" onClick={() => setResult(null)}>Отклонить варианты</button>}
         <p className="text-sm text-white/65">Это эксперимент с границами жеста. Модель может предложить слово даже для незнакомого движения.
-          Совпадение не подтверждает правильность выполнения. Подсказки не добавляются в историю разговора.</p>
+          Совпадение не подтверждает правильность выполнения. Подсказки не добавляются автоматически.</p>
+        <section className="space-y-3 border-t border-white/15 pt-3" aria-label="Фраза для общения">
+          <h3 className="text-lg font-semibold">Фраза для общения</h3>
+          <p className="text-sm text-white/65">Выберите нужное слово из вариантов, затем покажите следующий жест.
+            Можно исправить текст вручную. Это выбранные вами слова, а не перевод связной речи.</p>
+          <label className="block text-sm">Текст фразы
+            <textarea className="input mt-1 min-h-24 w-full resize-y text-lg" rows={3}
+              maxLength={PHRASE_LIMIT} value={phrase}
+              onChange={e => { setPhrase(e.target.value); setPhraseNotice(''); }}
+              placeholder="Добавьте слово или напишите текст…" />
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn btn-outline btn-sm" disabled={!phrase.trim()}
+              onClick={() => void copyPhrase()}>Копировать фразу</button>
+            <button type="button" className="btn btn-outline btn-sm" disabled={!phrase}
+              onClick={() => { setPhrase(''); setPhraseNotice('Фраза очищена.'); }}>Очистить фразу</button>
+          </div>
+          <p className="text-xs text-white/65" role="status">{phraseNotice || 'Текст не отправляется автоматически и удаляется при выходе со страницы.'}</p>
+        </section>
+        {(state === 'ready' || selfCheckReport) && <section className="space-y-3 border-t border-white/15 pt-3" aria-label="Серия самопроверки">
+          <h3 className="text-lg font-semibold">Серия самопроверки · локальная модель</h3>
+          <p className="text-sm text-white/65">Заранее выбирайте слово и показывайте его. В отчёте только суммы попаданий и первых ответов по словам.
+            Без видео, координат, имён и времени. Серверные, отменённые и незаданные попытки не учитываются.</p>
+          {selfCheckReport ? <>
+            <div className="grid grid-cols-3 gap-2 text-sm" role="status">
+              <span>Попытки: {selfCheckReport.totals.attempts}</span>
+              <span>Топ-1: {selfCheckReport.totals.top1}</span>
+              <span>Топ-3: {selfCheckReport.totals.top3}</span>
+            </div>
+            {selfCheckReport.classes.length > 0 && <ul className="max-h-44 space-y-1 overflow-auto text-sm">
+              {selfCheckReport.classes.map(row => <li key={row.classId} className="break-words">
+                {uzslDisplayName(row.classId)}: первое место {row.top1}/{row.attempts}, в тройке {row.top3}/{row.attempts}
+              </li>)}
+            </ul>}
+            <button className="btn btn-outline w-full" disabled={locked || !selfCheckReport.totals.attempts}
+              onClick={downloadSelfCheck}>Скачать отчёт самопроверки</button>
+            <button className="text-sm underline" disabled={locked} onClick={() => setSelfCheck({})}>Очистить серию</button>
+            <p className="text-xs text-white/65">Серия хранится только до ухода со страницы; файл скачивается по вашему действию.
+              Это самопроверка с выбранными вами словами, не независимая оценка или обучающие записи.</p>
+          </> : <button className="btn btn-outline w-full" disabled={locked || state !== 'ready'}
+            onClick={() => setSelfCheck({})}>Начать серию самопроверки</button>}
+        </section>}
         <Link className="block text-sm text-green-300 underline" to="/talk">К потоковому распознаванию →</Link>
       </div>
     </div>

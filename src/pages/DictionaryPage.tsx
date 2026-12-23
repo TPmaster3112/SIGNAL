@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { WordDialog } from '../components/WordDialog';
 import { uniqueLabelIndex, wordTargets } from '../services/uzslWordActions';
@@ -100,6 +100,9 @@ export function DictionaryPage() {
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [page, setPage] = useState(1);
   const [params, setParams] = useSearchParams();
+  const resultOpener = useRef<HTMLButtonElement | null>(null);
+  const searchField = useRef<HTMLInputElement | null>(null);
+  const dialogWasOpen = useRef(false);
   const setSelectedEntry = (word: UzSLEntry | null) => {
     const next = new URLSearchParams(params);
     if (word) next.set('word', word.id);
@@ -128,6 +131,21 @@ export function DictionaryPage() {
 
   const wordId = params.get('word');
   const selectedEntry = wordId ? allEntries.find(entry => entry.id === wordId) : null;
+  useEffect(() => {
+    if (selectedEntry) {
+      dialogWasOpen.current = true;
+      return;
+    }
+    if (!dialogWasOpen.current) return;
+    dialogWasOpen.current = false;
+    // React removes the native dialog before its passive cleanup, so the
+    // browser can leave focus on body. Restore the actual opener after close.
+    const opener = resultOpener.current;
+    resultOpener.current = null;
+    const target = opener?.isConnected ? opener : searchField.current;
+    if (target?.isConnected) target.focus({ preventScroll: true });
+  }, [selectedEntry]);
+
   const stats = useMemo(() => computeVocabularyStats(allEntries), [allEntries]);
 
   const categoryCounts = useMemo(() => {
@@ -244,6 +262,7 @@ export function DictionaryPage() {
 
       <div className="space-y-4">
         <input
+          ref={searchField}
           type="search"
           value={query}
           onChange={(event) => changeQuery(event.target.value)}
@@ -320,7 +339,10 @@ export function DictionaryPage() {
             <button
               key={word.id}
               type="button"
-              onClick={() => setSelectedEntry(word)}
+              onClick={event => {
+                resultOpener.current = event.currentTarget;
+                setSelectedEntry(word);
+              }}
               className="flex items-start justify-between gap-3 rounded-xl border border-white/[0.08] bg-white/[0.025] p-4 text-left transition hover:border-green-400/35 hover:bg-white/[0.04]"
             >
               <div className="min-w-0 space-y-1">

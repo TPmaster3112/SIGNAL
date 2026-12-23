@@ -1,4 +1,4 @@
-import { UZSL_50_WORDS } from '../data/uzslVocabulary';
+import { UZSL_50_WORDS } from '../data/uzslBaselineVocabulary';
 import { validateDatasetRegistryEntry, validateDatasetIntegrityBinding } from './uzslDatasetRegistry';
 import { validateEvaluationReport } from './uzslEvaluation';
 import { BASELINE_CHECKPOINT_SHA256 } from './uzslExpansionEngine';

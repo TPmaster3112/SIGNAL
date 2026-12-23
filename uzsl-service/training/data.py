@@ -77,8 +77,10 @@ def validate_classes(manifest, *, full_prefix=False):
     return errors
 
 
-def validate_inputs(dataset, manifest, *, require_coverage=True, research_evaluation=False):
+def validate_inputs(dataset, manifest, *, require_coverage=True, research_evaluation=False, baseline_evaluation=False):
     errors = []
+    if research_evaluation and baseline_evaluation:
+        return ["Choose exactly one evaluation purpose"]
     if not isinstance(dataset, dict):
         return ["Dataset root must be an object"]
     if not isinstance(manifest, dict):
@@ -123,7 +125,7 @@ def validate_inputs(dataset, manifest, *, require_coverage=True, research_evalua
             errors.append(f"{prefix}.sessionId must be a pseudonymous code (3–60)")
         if utterance.get("nominalSampleRateHz") != 10:
             errors.append(f"{prefix}.nominalSampleRateHz must be 10")
-        expected = "research-evaluation" if research_evaluation else "collection"
+        expected = "baseline-evaluation" if baseline_evaluation else "research-evaluation" if research_evaluation else "collection"
         if utterance.get("purpose", "collection") != expected:
             errors.append(f"{prefix} recording purpose must be {expected}")
         if utterance.get("synthetic", False) is not False:
@@ -202,7 +204,7 @@ def validate_inputs(dataset, manifest, *, require_coverage=True, research_evalua
                     errors.append(f"{prefix}.segments[{segment_index}] needs at least two frames")
                 if kind == "sign":
                     sign_frames = frames[start:end]
-                    if not research_evaluation and not has_sampled_face_reference(sign_frames):
+                    if not (research_evaluation or baseline_evaluation) and not has_sampled_face_reference(sign_frames):
                         errors.append(f"{prefix}.segments[{segment_index}] missing face landmark 17 reference")
                     if end - start < 8:
                         errors.append(f"{prefix}.segments[{segment_index}] sign needs at least eight frames")

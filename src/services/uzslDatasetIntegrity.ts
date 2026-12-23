@@ -1,4 +1,4 @@
-import { UZSL_50_WORDS } from '../data/uzslVocabulary';
+import { UZSL_50_WORDS } from '../data/uzslBaselineVocabulary';
 import { BASELINE_CHECKPOINT_SHA256 } from './uzslExpansionEngine';
 import { canonicalJsonStringify, hashCanonicalObject, sha256Hex } from './uzslHash';
 import type {

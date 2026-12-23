@@ -8,11 +8,12 @@ type Props = {
   pendingGloss?: string;
   initial?: UzslFrameRange;
   forEvaluation: boolean;
+  baselineEvaluation?: boolean;
   onClose: () => void;
   onConfirm?: (range: UzslFrameRange) => void;
 };
 
-export function UzslSequenceReview({ frames, segments, pendingGloss, initial, forEvaluation, onConfirm, onClose }: Props) {
+export function UzslSequenceReview({ frames, segments, pendingGloss, initial, forEvaluation, baselineEvaluation = false, onConfirm, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [index, setIndex] = useState(initial?.startFrame ?? 0);
@@ -28,7 +29,7 @@ export function UzslSequenceReview({ frames, segments, pendingGloss, initial, fo
   const quality = useMemo(() => {
     const selected = frames.slice(start, end);
     const visible = selected.filter(f => f.handCount > 0).length;
-    const anchors = selected.filter(f => forEvaluation ? hasShoulderScale(normalizeFrame(f.landmarks))
+    const anchors = selected.filter(f => forEvaluation && !baselineEvaluation ? hasShoulderScale(normalizeFrame(f.landmarks))
       : hasFaceReference(f.landmarks)).length;
     const issue = count < 8 ? 'Выберите минимум 8 кадров.'
       : visible < 8 || visible < count * .75 ? 'Руки должны быть видны минимум в 8 кадрах и в 75% выбранного отрезка.'
@@ -36,9 +37,9 @@ export function UzslSequenceReview({ frames, segments, pendingGloss, initial, fo
       : '';
     // Keep failed observations in the denominator of independent evaluation.
     // The offline worker rechecks the raw coordinates and counts these separately.
-    const missingScale = forEvaluation && anchors < count * .75;
+    const missingScale = forEvaluation && (baselineEvaluation ? !hasSampledFaceReference(selected) : anchors < count * .75);
     return { visible, anchors, issue, missingScale };
-  }, [frames, start, end, count, forEvaluation]);
+  }, [frames, start, end, count, forEvaluation, baselineEvaluation]);
 
   useEffect(() => {
     const element = dialog.current!;
@@ -151,9 +152,9 @@ export function UzslSequenceReview({ frames, segments, pendingGloss, initial, fo
       <div aria-hidden="true" className="h-2 overflow-hidden rounded-full bg-white/10">
         <div className="h-full bg-green-300" style={{marginLeft: (100 * start / frames.length) + '%', width: (100 * count / frames.length) + '%'}} />
       </div>
-      <p>С руками {quality.visible} из {count} · {forEvaluation ? 'С плечами' : 'С лицом'} {quality.anchors} из {count}</p>
+      <p>С руками {quality.visible} из {count} · {forEvaluation && !baselineEvaluation ? 'С плечами' : 'С лицом'} {quality.anchors} из {count}</p>
       {!quality.issue && quality.missingScale && <p className="text-amber-200">
-        Для проверки модели оба плеча нужны минимум в 75% кадров. Если это попытка из серии, сохраните её для учёта пропуска.
+        {baselineEvaluation ? 'Не виден ориентир лица для основной модели. Сохраните попытку для учёта пропуска.' : 'Для проверки модели оба плеча нужны минимум в 75% кадров. Если это попытка из серии, сохраните её для учёта пропуска.'}
       </p>}
       {quality.issue && <p role="status" className="text-amber-200">{quality.issue}</p>}
       <p className="text-white/70">Отметьте ползунком первый и последний кадр. Обе границы входят в отрезок.</p>

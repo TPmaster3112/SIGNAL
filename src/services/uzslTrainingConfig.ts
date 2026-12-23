@@ -1,5 +1,5 @@
 import presetsJson from '../data/uzslTrainingPresets.json';
-import { UZSL_50_WORDS } from '../data/uzslVocabulary';
+import { UZSL_50_WORDS } from '../data/uzslBaselineVocabulary';
 import type { UzSLEntry } from '../types/uzslVocabulary';
 import type { UzSLTrainingConfig } from '../types/uzslTrainingConfig';
 

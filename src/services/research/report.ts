@@ -121,3 +121,34 @@ export function validateResearchReport(value: unknown, spec: ModelSpec, labelsDi
   return topOne === r.hitsAtOne && topThree === r.hitsAtThree && outside === r.outsideCatalogScored &&
     known === r.knownScored && unusable === r.unusable ? [] : invalid;
 }
+
+export interface BaselineReport extends Omit<ResearchReport, 'schema' | 'scope'> {
+  schema: 'signal.uzsl.baseline-evaluation';
+  scope: 'isolated_baseline_signs';
+  knownAttempted: number;
+  knownUnusable: number;
+  endToEndTopOneRate: Rate;
+  endToEndTopThreeRate: Rate;
+  coveredBaselineClasses: number;
+  baselineClassCount: number;
+}
+
+/** Validate the separate consent/evaluation result without accepting raw records or foreign versions. */
+export function validateBaselineReport(value: unknown, spec: ModelSpec, labelsDigest: string): string[] {
+  const invalid = ['Нужна согласованная сводка baseline-evaluation.json из независимой проверки 50 жестов.'];
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return invalid;
+  const {schema, scope, knownAttempted, knownUnusable, endToEndTopOneRate, endToEndTopThreeRate,
+    coveredBaselineClasses, baselineClassCount, ...base} = value as BaselineReport;
+  if (schema !== 'signal.uzsl.baseline-evaluation' || scope !== 'isolated_baseline_signs' ||
+      ![knownAttempted, knownUnusable, coveredBaselineClasses].every(count) ||
+      baselineClassCount !== spec.labels.length || baselineClassCount !== 50 ||
+      validateResearchReport({...base, schema:'signal.uzsl.research-evaluation', scope:'isolated_research_signs'},
+        spec, labelsDigest).length) return invalid;
+  const known = Object.values(base.perClass).filter(row=>row.outputIndex !== null);
+  const attempted = known.reduce((n,row)=>n+row.attempted,0);
+  const unusable = known.reduce((n,row)=>n+row.unusable,0);
+  return coveredBaselineClasses === known.length && knownAttempted === attempted && knownUnusable === unusable &&
+    knownAttempted === base.knownScored + knownUnusable &&
+    ratio(endToEndTopOneRate,base.hitsAtOne,knownAttempted) &&
+    ratio(endToEndTopThreeRate,base.hitsAtThree,knownAttempted) ? [] : invalid;
+}

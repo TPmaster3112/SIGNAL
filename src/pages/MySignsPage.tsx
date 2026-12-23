@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { dictionaryDraft, spellingKey } from '../services/uzslWordActions';
 import { WordDialog } from '../components/WordDialog';
@@ -23,6 +23,9 @@ export function MySignsPage() {
   const [draft] = useState(() => defaultLanguage === 'uzsl' ? dictionaryDraft(location.state?.dictionaryWord) : null);
   const [showCreateModal, setShowCreateModal] = useState(!!draft);
   const [editingSign, setEditingSign] = useState<Sign | null>(null);
+  const newSignButton = useRef<HTMLButtonElement | null>(null);
+  const formOpener = useRef<HTMLButtonElement | null>(null);
+  const restoreFormFocus = useRef(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedSign = signs.find(item => item.id === selectedId);
   const [isRecording, setIsRecording] = useState(false);
@@ -42,12 +45,23 @@ export function MySignsPage() {
     }
   }, [draft, location, navigate]);
 
-  const closeForm = () => {
+  const closeForm = (returnFocus = false) => {
+    restoreFormFocus.current = returnFocus;
+    if (!returnFocus) formOpener.current = null;
     setShowCreateModal(false);
     setEditingSign(null);
     setFormData(emptyForm);
     setSaveError('');
   };
+
+  useEffect(() => {
+    if (showCreateModal || editingSign || !restoreFormFocus.current) return;
+    restoreFormFocus.current = false;
+    const opener = formOpener.current;
+    formOpener.current = null;
+    const target = opener?.isConnected && !opener.disabled ? opener : newSignButton.current;
+    if (target?.isConnected && !target.disabled) target.focus({ preventScroll: true });
+  }, [showCreateModal, editingSign]);
 
   // Load signs on mount
   useEffect(() => {
@@ -92,7 +106,7 @@ export function MySignsPage() {
         category: formData.category,
         languageCode: formData.languageCode,
       });
-      closeForm();
+      closeForm(true);
       showSuccess('Жест обновлён');
     } catch {
       setSaveError('Не удалось изменить жест. Проверьте свободное место и доступ к хранилищу браузера.');
@@ -137,9 +151,11 @@ export function MySignsPage() {
           <Link to="/dictionary" className="mt-2 inline-block text-sm text-green-300 underline">Выбрать слово из словаря UzSL</Link>
         </div>
         <button
+          ref={newSignButton}
           className="btn btn-primary"
           disabled={isRecording}
-          onClick={() => {
+          onClick={event => {
+            formOpener.current = event.currentTarget;
             setFormData(emptyForm);
             setShowCreateModal(true);
           }}
@@ -219,7 +235,7 @@ export function MySignsPage() {
                     : 'Совпадений нет.'}
                 </p>
                 {signs.length === 0 && (
-                  <button className="btn btn-primary mt-4" onClick={() => setShowCreateModal(true)}>
+                  <button className="btn btn-primary mt-4" onClick={event => { formOpener.current = event.currentTarget; setShowCreateModal(true); }}>
                     Добавить первый жест
                   </button>
                 )}
@@ -265,6 +281,7 @@ export function MySignsPage() {
                         disabled={isRecording}
                         onClick={(e) => {
                           e.stopPropagation();
+                          formOpener.current = e.currentTarget;
                           handleEditSign(sign);
                         }}
                         aria-label={`Изменить ${sign.label}`}
@@ -340,7 +357,7 @@ export function MySignsPage() {
               <p className="text-white/65 mb-6 max-w-sm">
                 Откройте жест из списка, чтобы записать примеры и проверить распознавание.
               </p>
-              <button className="btn btn-primary" onClick={() => setShowCreateModal(true)}>
+              <button className="btn btn-primary" onClick={event => { formOpener.current = event.currentTarget; setShowCreateModal(true); }}>
                 <svg
                   width="18"
                   height="18"
@@ -362,7 +379,7 @@ export function MySignsPage() {
 
       {/* Create/Edit Modal */}
       {(showCreateModal || editingSign) && (
-        <WordDialog titleId="modal-title" onDismiss={() => { if (!saving) closeForm(); }}>
+        <WordDialog titleId="modal-title" onDismiss={() => { if (!saving) closeForm(true); }}>
             <h3 id="modal-title" className="font-display font-bold text-heading-md mb-3 sm:mb-6">
               {editingSign ? 'Изменить жест' : 'Создать жест'}
             </h3>
@@ -450,7 +467,7 @@ export function MySignsPage() {
             </fieldset>
 
             <div className="flex flex-wrap justify-end gap-2 mt-3 pt-2 border-t-2 border-white/15">
-              <button className="btn btn-ghost" disabled={saving} onClick={closeForm}>Отмена</button>
+              <button className="btn btn-ghost" disabled={saving} onClick={() => closeForm(true)}>Отмена</button>
               <button
                 className="btn btn-primary"
                 onClick={editingSign ? handleUpdateSign : handleCreateSign}
