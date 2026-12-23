@@ -123,11 +123,7 @@ export function TimedGestureRecorder({ hands, testing, onActive, onComplete }: P
       if (!player || !stream) return stop('Камера недоступна. Проверьте разрешение в браузере.');
       stream.getVideoTracks()[0].addEventListener('ended', ended, { once: true });
       player.srcObject = stream;
-      await player.play();
-      if (!active) return;
-      const ready = await handTrackingService.initialize();
-      if (!active) return;
-      if (!ready || !(await handTrackingService.start(player))) stop('Не удалось загрузить MediaPipe.');
+      if (!(await handTrackingService.start(player))) stop('Не удалось запустить отслеживание рук.');
     })().catch(() => stop('Не удалось открыть камеру. Повторите попытку.'));
     return () => {
       active = false;

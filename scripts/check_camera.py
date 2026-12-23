@@ -13,10 +13,15 @@ from check_browser import MEDIA, TRACKER
 DEVICES = """
 const acquireFake = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
 window.starts = [];
+window.sizes = [];
+const delay = window.setTimeout;
+window.setTimeout = (task, duration, ...args) =>
+  delay(task, window.stallTracker && duration === 60000 ? 700 : duration, ...args);
 navigator.mediaDevices.enumerateDevices = async () => ['A', 'B'].map(name =>
   ({ kind: 'videoinput', deviceId: 'test-camera-' + name, label: 'Test camera ' + name }));
 navigator.mediaDevices.getUserMedia = async constraints => {
   window.starts.push(constraints.video.deviceId?.exact ?? 'default');
+  window.sizes.push([constraints.video.width.ideal, constraints.video.height.ideal]);
   if (window.deny) throw new DOMException('test-only denial','NotAllowedError');
   return acquireFake({video:true, audio:false});
 };
@@ -35,6 +40,7 @@ def check(page, url, report):
     tracker = TRACKER.replace("async send({image}) {", """
     async send({image}) {
       if (window.failTracker) throw new Error("test-only interruption");
+      if (window.stallTracker) return new Promise(() => {});
     """)
     page.route("**/holistic.js", lambda r: r.fulfill(content_type="application/javascript", body=tracker))
 
@@ -54,10 +60,13 @@ def check(page, url, report):
     visible = page.get_by_text("Видно рук · 2", exact=False)
     page.goto(url + "#/settings")
     page.get_by_label("Камера для этой вкладки").select_option("test-camera-B")
+    resolution = page.get_by_label("Разрешение для этой вкладки")
+    resolution.select_option("compact")
     page.get_by_role("link", name="Открыть проверку камеры").click()
     camera_on.wait_for()
     assert not page.evaluate("starts.length") and not sockets and not requests
     assert page.get_by_label("Устройство для этой вкладки").input_value() == "test-camera-B"
+    assert resolution.input_value() == "compact"
     assert not page.evaluate("JSON.stringify(localStorage).includes('test-camera-B')")
     page.evaluate("window.deny=true")
     camera_on.click()
@@ -69,6 +78,7 @@ def check(page, url, report):
     visible.wait_for()
     page.get_by_text("Лицо видно · Плечи видны").wait_for()
     assert page.evaluate("starts") == ["test-camera-B"] * 2
+    assert page.evaluate("sizes") == [[640, 360]] * 2
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     if report:
         report.mkdir(exist_ok=True, parents=True)
@@ -84,6 +94,12 @@ def check(page, url, report):
     page.get_by_label("Устройство для этой вкладки").select_option("test-camera-A")
     page.wait_for_function("testTracks.length===2 && testTracks[0].readyState === 'ended'")
     visible.wait_for()
+    resolution.select_option("standard")
+    page.wait_for_function("testTracks.length===3 && testTracks[1].readyState === 'ended'")
+    visible.wait_for()
+    assert page.evaluate("sizes.slice(-2)") == [[640, 360], [1280, 720]]
+    assert page.evaluate("starts.slice(-2)") == ["test-camera-A"] * 2
+    page.get_by_text("Кадров за 3 секунды", exact=False).wait_for()
     page.evaluate("window.dispatchEvent(new Event('pagehide'))")
     camera_on.wait_for()
     stopped()
@@ -94,9 +110,17 @@ def check(page, url, report):
     page.get_by_text("Не удалось отследить", exact=False).wait_for()
     stopped()
     assert not sockets and len(requests) == 1 and requests[0][1].endswith("holistic.js")
-    print("Permission denial, opt-in preview, device preference, overlay, pagehide and tracker failure passed.")
-
-    page.evaluate("window.failTracker=false")
+    page.evaluate("window.failTracker=false;window.stallTracker=true")
+    camera_on.click()
+    page.get_by_text("Не удалось отследить", exact=False).wait_for()
+    stopped()
+    page.evaluate("window.stallTracker=false")
+    camera_on.click()
+    visible.wait_for()
+    button("Выключить камеру").click()
+    stopped()
+    resolution.select_option("compact")
+    print("Denial, opt-in preview, resolution, cadence, overlay, pagehide, failed and stalled tracker recovery passed.")
     page.goto(url + "#/talk")
     begin = button("Serverga yuborishga roziman")
     begin.click()
@@ -108,6 +132,7 @@ def check(page, url, report):
     stopped()
     assert len(sockets) == 1 and packets
     assert page.evaluate("starts.at(-1)") == "test-camera-A"
+    assert page.evaluate("sizes.at(-1)") == [640, 360]
     begin.click()
     page.wait_for_function("testTracks.at(-1).readyState==='live'")
     assert page.evaluate("starts.at(-1)") == "test-camera-B"
@@ -120,6 +145,7 @@ def check(page, url, report):
     page.reload()
     camera_on.wait_for()
     assert page.get_by_label("Устройство для этой вкладки").input_value() == ""
+    assert resolution.input_value() == "standard"
     assert not page.evaluate("starts.length") and not errors
     print("Source changes and interruptions ended Talk. Reload forgot the device. No real camera or server used.")
 

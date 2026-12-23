@@ -8,20 +8,32 @@ const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText;
 
-function environment() {
-  const callbacks = new Map(), pending = [], api = {};
-  let id = 0, notify;
+function environment({load=false}={}) {
+  const callbacks = new Map(), timers = new Map(), engines = [], pending = [], api = {};
+  let id = 0, notify, clock, script;
   class Holistic {
+    constructor() { this.resets=0; this.closed=false; engines.push(this); }
     setOptions() {}
-    onResults(callback) { notify = callback; }
+    onResults(callback) { notify = this.emit = callback; }
+    reset() { this.resets++; }
+    async close() { this.closed=true; }
     async send() { return new Promise((resolve, reject) => pending.push({resolve, reject})); }
   }
-  new Function('exports','window','document','requestAnimationFrame','cancelAnimationFrame','HTMLMediaElement',compiled)(
-    api,{Holistic},{getElementById:()=>({dataset:{loaded:'true'}})},
-    handler=>{callbacks.set(++id,handler);return id;},key=>callbacks.delete(key),{HAVE_CURRENT_DATA:2}
+  const browser=load ? {} : {Holistic};
+  const document=load ? {
+    head:{appendChild:node=>{script=node;}},
+    getElementById:()=>script,
+    createElement:()=>({dataset:{}, remove(){if(script===this)script=null;}}),
+  } : {getElementById:()=>({dataset:{loaded:'true'}})};
+  new Function('exports','window','document','requestAnimationFrame','cancelAnimationFrame','HTMLMediaElement','setTimeout','clearTimeout','performance',compiled)(
+    api,browser,document,
+    handler=>{callbacks.set(++id,handler);return id;},key=>callbacks.delete(key),{HAVE_CURRENT_DATA:2},
+    (fn,ms)=>{ timers.set(++id,{fn,ms}); return id; }, key=>timers.delete(key),
+    {now:()=>clock ?? performance.now()}
   );
   return {
-    tracker:api.handTrackingService, callbacks, pending, notify:(result={})=>notify(result),
+    tracker:api.handTrackingService, callbacks, pending, timers, engines, notify:(result={})=>notify(result),
+    time:value=>{clock=value;}, script:()=>script, install:()=>{browser.Holistic=Holistic;},
     next:()=>{const [key,callback]=[...callbacks][0];callbacks.delete(key);callback();},
   };
 }
@@ -237,5 +249,212 @@ test('camera playback is explicit and superseded play promises cannot start a st
     assert.equal(tracker.getState().state,'tracking');
     assert.equal(callbacks.size,1);
     tracker.stop();
+  }
+});
+
+
+test('a hung frame cannot block the next camera or deliver its coordinates into a new send', async () => {
+  const {tracker,next,pending,engines,timers}=environment();
+  await tracker.start({readyState:3});
+  next();
+  tracker.stop();
+  assert.equal(timers.size,0);
+  await tracker.start({readyState:3});
+  next();
+  assert.equal(pending.length,2);
+  assert.equal(engines.length,2);
+  engines[0].emit({leftHandLandmarks:hand(.4)});
+  assert.equal(tracker.getState().result,null);
+  pending[0].resolve();
+  await flush();
+  assert.equal(engines[0].closed,true);
+  engines[1].emit({leftHandLandmarks:hand(.8)});
+  assert.equal(tracker.getState().result.hands[0].landmarks[0].x,.8);
+  pending[1].resolve();
+  await flush();
+  tracker.stop();
+});
+
+test('warm sessions clear temporal filters without discarding an idle tracker', async () => {
+  const {tracker,next,pending,engines,notify,timers}=environment();
+  await tracker.start({readyState:3});
+  next();
+  notify();
+  pending[0].resolve();
+  await flush();
+  tracker.stop();
+  assert.equal(timers.size,0);
+  assert.equal(engines[0].resets,1);
+  await tracker.start({readyState:3});
+  assert.equal(engines.length,1);
+  tracker.stop();
+  assert.equal(engines[0].resets,1);
+});
+
+test('missing first result or stalled tracking fails closed, then a fresh engine can recover', async () => {
+  for (const warm of [false,true]) {
+    const {tracker,next,pending,notify,timers,engines,callbacks}=environment();
+    await tracker.start({readyState:3});
+    next();
+    if (warm) {
+      notify();
+      pending[0].resolve();
+      await flush();
+      next();
+    }
+    assert.equal(timers.size,1);
+    const [watchdog] = timers.values();
+    assert.equal(watchdog.ms, warm ? 12000 : 60000);
+    watchdog.fn();
+    assert.equal(tracker.getState().state,'error');
+    assert.equal(tracker.getState().result,null);
+    assert.equal(timers.size,0);
+    assert.equal(callbacks.size,0);
+    await tracker.start({readyState:3});
+    next();
+    engines[0].emit({});
+    pending.at(-2).reject(new Error('late'));
+    await flush();
+    assert.equal(tracker.getState().state,'tracking');
+    assert.equal(tracker.getState().result,null);
+    notify({leftHandLandmarks:hand(.5)});
+    pending.at(-1).resolve();
+    await flush();
+    assert.equal(tracker.getState().result.hands.length,1);
+    tracker.stop();
+  }
+});
+
+test('a failed tracker instance is not used for the next session', async () => {
+  const {tracker,next,pending,engines}=environment();
+  await tracker.start({readyState:3});
+  next();
+  pending[0].reject(new Error('asset load failed'));
+  await flush();
+  assert.equal(engines[0].closed,true);
+  await tracker.start({readyState:3});
+  assert.equal(engines.length,2);
+  tracker.stop();
+});
+
+test('a failed, stalled or empty script can be retried without reloading the tab',async()=>{
+  for(const failure of ['onerror','timeout','onload']) {
+    const {tracker,script,install,timers}=environment({load:true});
+    const failed=tracker.start({readyState:3});
+    const first=script();
+    assert.equal(timers.size,1);
+    const [timeout]=timers.values();
+    assert.equal(timeout.ms,30000);
+    if(failure==='timeout')timeout.fn();
+    else first[failure]();
+    assert.equal(await failed,false);
+    assert.equal(tracker.getState().state,'error');
+    assert.equal(timers.size,0);
+    assert.equal(script(),null);
+    const retry=tracker.start({readyState:3});
+    assert.notEqual(script(),first);
+    install();
+    script().onload();
+    assert.equal(await retry,true);
+    tracker.stop();
+    assert.equal(timers.size,0);
+  }
+});
+
+test('camera resolution stays in the tab, preserves the camera and never starts a stream by itself',async()=>{
+  const calls=[];
+  const camera=loadCamera(async constraints=>{calls.push(constraints);return mockStream();});
+  camera.setPreferredDevice('preferred');
+  assert.equal(camera.getResolution(),'standard');
+  for(const [index,[mode,w,h]] of [['compact',640,360],['standard',1280,720]].entries()) {
+    camera.setResolution(mode);
+    assert.equal(camera.getResolution(),mode);
+    assert.equal(calls.length,index);
+    await camera.start();
+    const {video,audio}=calls[index];
+    assert.equal(video.width.ideal,w);
+    assert.equal(video.height.ideal,h);
+    assert.equal(video.deviceId.exact,'preferred');
+    assert.equal(audio,false);
+    camera.stop();
+  }
+  camera.setResolution('compact');
+  assert.equal(loadCamera(()=>{}).getResolution(),'standard');
+});
+
+test('timer estimate counts distinct usable capture times over the last three seconds',async()=>{
+  const {tracker,time,next,notify,pending}=environment();
+  for(const [step,frameCount,rate] of [[50,30,20],[100,30,10],[500,6,2]]) {
+    await tracker.start({readyState:3});
+    for(let t=0;t<=3000;t+=step) {
+      time(t);
+      next();
+      notify();
+      pending.at(-1).resolve();
+      await flush();
+      if(t<3000)assert.equal(tracker.getState().timerFrames,null);
+    }
+    assert.equal(tracker.getState().timerFrames,frameCount);
+    assert.equal(tracker.getState().fps,rate);
+    tracker.stop();
+    assert.equal(tracker.getState().timerFrames,null);
+    assert.equal(tracker.getState().fps,0);
+  }
+});
+
+test('playback that never starts fails closed and cancellation clears its timer',async()=>{
+  for(const cancel of [true,false]) {
+    const {tracker,timers,callbacks}=environment();
+    await tracker.initialize();
+    const starting=tracker.start({srcObject:{},play:()=>new Promise(()=>{})});
+    assert.equal(timers.size,1);
+    const [timer]=timers.values();
+    assert.equal(timer.ms,12000);
+    if(cancel)tracker.stop();
+    else timer.fn();
+    assert.equal(await starting,false);
+    assert.equal(timers.size,0);
+    assert.equal(callbacks.size,0);
+    assert.equal(tracker.getState().state,cancel?'idle':'error');
+    assert.equal(await tracker.start({readyState:3}),true);
+    tracker.stop();
+  }
+});
+
+test('switching during a warm send reuses a responsive graph but never waits indefinitely',async()=>{
+  for(const stalled of [false,true]) {
+    const {tracker,timers,callbacks,engines,pending,next,notify}=environment();
+    await tracker.start({readyState:3});
+    next();
+    notify();
+    pending[0].resolve();
+    await flush();
+    next();
+    tracker.stop();
+    const starting=tracker.start({readyState:3});
+    assert.equal(callbacks.size,0);
+    assert.equal(timers.size,1);
+    const [timer]=timers.values();
+    assert.ok(timer.ms>0 && timer.ms<=1000);
+    engines[0].emit({leftHandLandmarks:hand(.8)});
+    if(stalled)timer.fn();
+    else pending[1].resolve();
+    assert.equal(await starting,true);
+    assert.equal(tracker.getState().result,null);
+    assert.equal(engines.length,stalled?2:1);
+    assert.equal(engines[0].resets,stalled?0:1);
+    assert.equal(callbacks.size,1);
+    if(stalled) {
+      pending[1].resolve();
+      await flush();
+      assert.equal(engines[0].closed,true);
+    }
+    next();
+    notify({rightHandLandmarks:hand(.3)});
+    pending[2].resolve();
+    await flush();
+    assert.equal(tracker.getState().result.hands[0].landmarks[0].x,.3);
+    tracker.stop();
+    assert.equal(timers.size,0);
   }
 });

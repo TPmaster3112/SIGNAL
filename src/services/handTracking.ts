@@ -26,6 +26,7 @@ interface HandTrackingState {
   state: TrackingState;
   result: HandTrackingResult | null;
   fps: number;
+  timerFrames: number | null;
   error: string | null;
 }
 
@@ -81,16 +82,38 @@ const CONNECTIONS = [
   [17, 0],
 ];
 
+interface HolisticResult {
+  faceLandmarks?: Landmark[];
+  poseLandmarks?: Landmark[];
+  leftHandLandmarks?: Landmark[];
+  rightHandLandmarks?: Landmark[];
+  image?: { width: number; height: number };
+}
+
+interface HolisticTracker {
+  onResults(listener: (result: HolisticResult) => void): void;
+  setOptions(options: Record<string, number | boolean>): void;
+  send(input: {image: HTMLVideoElement}): Promise<void>;
+  reset?(): void;
+  close?(): Promise<void>;
+}
+
 class HandTrackingService {
   private state: HandTrackingState = {
     state: 'idle',
     result: null,
     fps: 0,
+    timerFrames: null,
     error: null,
   };
 
   private listeners: Set<(state: HandTrackingState) => void> = new Set();
-  private holistic: any = null;
+  private holistic: HolisticTracker | null = null;
+  private watchdog: ReturnType<typeof setTimeout> | null = null;
+  private resetNeeded = false;
+  private warm = false;
+  private pendingSend: Promise<void> | null = null;
+  private cancelWait: (() => void) | null = null;
   private initializationPromise: Promise<boolean> | null = null;
   private video: HTMLVideoElement | null = null;
   private cancelFrame: (() => void) | null = null;
@@ -99,8 +122,8 @@ class HandTrackingService {
   private isSending = false;
   private generation = 0;
   private sendingGeneration = -1;
-  private frameCount = 0;
-  private fpsUpdateTime = 0;
+  private firstOutput: number | null = null;
+  private recentFrames: number[] = [];
 
   subscribe(listener: (state: HandTrackingState) => void) {
     this.listeners.add(listener);
@@ -111,6 +134,70 @@ class HandTrackingService {
 
   private notify() {
     this.listeners.forEach((listener) => listener({ ...this.state }));
+  }
+
+  private clearWatchdog() {
+    if (this.watchdog !== null) clearTimeout(this.watchdog);
+    this.watchdog = null;
+  }
+
+  private waitForStartup(operation: Promise<void>, ms: number): Promise<boolean> {
+    return new Promise(resolve => {
+      const finish = (ok: boolean) => {
+        if (this.cancelWait !== cancel) return;
+        this.cancelWait = null;
+        clearTimeout(timer);
+        resolve(ok);
+      };
+      const cancel = () => finish(false);
+      this.cancelWait = cancel;
+      const timer = setTimeout(cancel, ms);
+      operation.then(() => finish(true), cancel);
+    });
+  }
+
+  private expectResult(ms: number) {
+    this.clearWatchdog();
+    const generation = this.generation;
+    this.watchdog = setTimeout(() => {
+      if (generation === this.generation && this.isRunning) this.failTracking('MediaPipe stopped responding');
+    }, ms);
+  }
+
+  private closeTracker(engine: HolisticTracker) {
+    try { void engine.close?.().catch(() => {}); } catch { /* An incomplete graph can already be closed. */ }
+  }
+
+  private retireTracker() {
+    const engine = this.holistic;
+    this.holistic = null;
+    this.resetNeeded = false;
+    this.warm = false;
+    this.pendingSend = null;
+    // Do not delete an active WebAssembly graph. Its own send() will close it in finally.
+    if (engine && !this.isSending) this.closeTracker(engine);
+    this.isSending = false;
+    this.sendingGeneration = -1;
+  }
+
+  private resetTracker() {
+    if (!this.resetNeeded || this.isSending) return;
+    this.resetNeeded = false;
+    try { this.holistic?.reset?.(); } catch { this.retireTracker(); }
+  }
+
+  private failTracking(message: string) {
+    this.clearWatchdog();
+    this.isRunning = false;
+    this.cancelFrame?.();
+    this.cancelFrame = null;
+    this.retireTracker();
+    this.state.error = message;
+    this.state.state = 'error';
+    this.state.result = null;
+    this.state.fps = 0;
+    this.state.timerFrames = null;
+    this.notify();
   }
 
   initialize(): Promise<boolean> {
@@ -127,14 +214,19 @@ class HandTrackingService {
         // Uzbek model was trained on. It replaces Hands instead of running two
         // competing trackers on the same camera.
         const holisticVersion = '0.5.1635989137';
+        const scriptId = 'signal-mediapipe-holistic';
         await loadScript(
           `https://cdn.jsdelivr.net/npm/@mediapipe/holistic@${holisticVersion}/holistic.js`,
-          'signal-mediapipe-holistic'
+          scriptId
         );
         const mediaPipe = window as typeof window & {
-          Holistic?: new (options: { locateFile: (file: string) => string }) => any;
+          Holistic?: new (options: { locateFile: (file: string) => string }) => HolisticTracker;
         };
-        if (!mediaPipe.Holistic) throw new Error('MediaPipe Holistic failed to initialize');
+        if (typeof mediaPipe.Holistic !== 'function') {
+          // A proxy can return an empty script with status 200. Allow a new attempt.
+          document.getElementById(scriptId)?.remove();
+          throw new Error('MediaPipe Holistic failed to initialize');
+        }
 
         const holistic = new mediaPipe.Holistic({
           locateFile: (file: string) =>
@@ -151,7 +243,9 @@ class HandTrackingService {
           minTrackingConfidence: 0.5,
         });
 
-        holistic.onResults((results: any) => this.onResults(results));
+        holistic.onResults(results => {
+          if (this.holistic === holistic) this.onResults(results);
+        });
         this.holistic = holistic;
 
         this.state.state = 'idle';
@@ -171,18 +265,30 @@ class HandTrackingService {
     return this.initializationPromise;
   }
 
-  private onResults(results: any) {
+  private onResults(results: HolisticResult) {
     // MediaPipe can finish after a route change. Never deliver a prior camera
     // session's landmarks to the next signer or schedule a second render loop.
     if (!this.isRunning || this.generation !== this.sendingGeneration) return;
     this.sendingGeneration = -1;
+    this.warm = true;
+    this.expectResult(12000);
     const now = this.sampleTime;
-    this.frameCount++;
-
-    if (now - this.fpsUpdateTime >= 1000) {
-      this.state.fps = Math.round((this.frameCount * 1000) / (now - this.fpsUpdateTime));
-      this.frameCount = 0;
-      this.fpsUpdateTime = now;
+    // The first frame may include graph startup. Time subsequent distinct
+    // results, then apply the same 100 ms spacing as the three-second recorder.
+    const outputAt = performance.now();
+    if (this.firstOutput === null) this.firstOutput = outputAt;
+    this.recentFrames.push(now);
+    while (this.recentFrames[0] <= now - 3000) this.recentFrames.shift();
+    const span = now - this.recentFrames[0];
+    this.state.fps = span < 500 ? 0 : Math.round((this.recentFrames.length - 1) * 1000 / span);
+    if (outputAt - this.firstOutput >= 3000) {
+      let last = -Infinity;
+      this.state.timerFrames = 0;
+      for (const timestamp of this.recentFrames) {
+        if (timestamp - last < 100) continue;
+        last = timestamp;
+        this.state.timerFrames++;
+      }
     }
 
     const leftHandLandmarks = readHand(results.leftHandLandmarks);
@@ -208,11 +314,11 @@ class HandTrackingService {
     this.notify();
   }
 
-  private buildUzslVector(results: any): number[] {
+  private buildUzslVector(results: HolisticResult): number[] {
     const vector = new Float32Array(1662);
     let offset = 0;
     const append = (
-      landmarks: any[] | undefined,
+      landmarks: Landmark[] | undefined,
       count: number,
       dimensions: number,
       visibility = false
@@ -236,6 +342,13 @@ class HandTrackingService {
   async start(videoElement: HTMLVideoElement): Promise<boolean> {
     this.stop();
     const generation = this.generation;
+    // A warm graph may be finishing one frame when the user switches cameras.
+    // Give it a short chance to reset without repeating a multi-MB download.
+    if (this.warm && this.pendingSend) {
+      await this.waitForStartup(this.pendingSend, 700);
+      if (this.generation !== generation) return false;
+    }
+    if (this.isSending) this.retireTracker();
     if (!this.holistic) {
       const initialized = await this.initialize();
       if (!initialized || this.generation !== generation) return false;
@@ -244,10 +357,14 @@ class HandTrackingService {
     try {
       // Muted autoplay may be suspended when the signer scrolls to the
       // controls. Request playback for this explicitly started camera.
-      if (videoElement.srcObject) await videoElement.play();
+      if (videoElement.srcObject && !(await this.waitForStartup(videoElement.play(), 12000))) {
+        throw new Error('Camera playback did not start');
+      }
       if (this.generation !== generation) return false;
       this.video = videoElement;
       this.isRunning = true;
+      // First send can load the graph, WebAssembly and landmark models.
+      this.expectResult(60000);
       this.state.state = 'tracking';
       this.state.error = null;
       this.notify();
@@ -271,23 +388,28 @@ class HandTrackingService {
         const mediaTime = this.video.currentTime;
         const fresh = decoded || !Number.isFinite(mediaTime) || mediaTime !== lastMediaTime;
         if (fresh && this.video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !this.isSending) {
+          const engine = this.holistic;
           this.isSending = true;
+          this.resetNeeded = true;
           this.sendingGeneration = generation;
           this.sampleTime = performance.now();
           lastMediaTime = mediaTime;
           try {
-            await this.holistic.send({ image: this.video });
+            this.pendingSend = engine.send({ image: this.video });
+            await this.pendingSend;
           } catch (error) {
-            if (generation !== this.generation) return;
-            this.state.error = error instanceof Error ? error.message : 'Hand tracking failed';
-            this.state.state = 'error';
-            this.state.result = null;
-            this.state.fps = 0;
-            this.isRunning = false;
-            this.notify();
+            if (this.holistic === engine) {
+              if (generation !== this.generation) this.retireTracker();
+              else this.failTracking(error instanceof Error ? error.message : 'Hand tracking failed');
+            }
           } finally {
-            this.isSending = false;
-            this.sendingGeneration = -1;
+            if (this.holistic !== engine) this.closeTracker(engine);
+            else {
+              this.isSending = false;
+              this.pendingSend = null;
+              this.sendingGeneration = -1;
+              if (!this.isRunning) this.resetTracker();
+            }
           }
         }
         schedule();
@@ -307,8 +429,12 @@ class HandTrackingService {
 
   stop() {
     ++this.generation;
-    this.frameCount = 0;
-    this.fpsUpdateTime = performance.now();
+    this.cancelWait?.();
+    this.clearWatchdog();
+    this.resetTracker();
+    this.firstOutput = null;
+    this.recentFrames = [];
+    this.state.timerFrames = null;
     this.isRunning = false;
     this.cancelFrame?.();
     this.cancelFrame = null;
@@ -410,14 +536,20 @@ function loadScript(src: string, id: string): Promise<void> {
     script.id = id;
     script.src = src;
     script.crossOrigin = 'anonymous';
-    script.onload = () => {
-      script.dataset.loaded = 'true';
-      resolve();
-    };
-    script.onerror = () => {
+    const failed = () => {
+      clearTimeout(timer);
+      script.onload = script.onerror = null;
       script.remove();
       reject(new Error('Could not load MediaPipe from jsDelivr'));
     };
+    const timer = setTimeout(failed, 30000);
+    script.onload = () => {
+      clearTimeout(timer);
+      script.onload = script.onerror = null;
+      script.dataset.loaded = 'true';
+      resolve();
+    };
+    script.onerror = failed;
     if (!existing) document.head.appendChild(script);
   });
 }

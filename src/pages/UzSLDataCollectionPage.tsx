@@ -187,14 +187,11 @@ export default function UzSLDataCollectionPage() {
       if (!active) return;
       if (!stream) { stopCapture(); return; }
       stream.getVideoTracks()[0]?.addEventListener('ended', stopCapture, { once: true });
-      const ready = await handTrackingService.initialize();
-      if (!active) return;
-      if (!ready) {
-        setCameraError('Не удалось загрузить MediaPipe. Проверьте соединение.');
+      const player = videoRef.current;
+      if ((!player || !(await handTrackingService.start(player))) && active) {
+        setCameraError('Не удалось запустить камеру и отслеживание рук. Проверьте соединение.');
         stopCapture();
-        return;
       }
-      if (videoRef.current) void handTrackingService.start(videoRef.current);
     });
 
     return () => {

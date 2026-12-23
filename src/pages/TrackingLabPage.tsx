@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { CameraResolution } from '../components/CameraResolution';
 import { cameraService } from '../services/camera';
 import type { CameraDevice } from '../services/camera';
 import { handTrackingService } from '../services/handTracking';
@@ -10,6 +11,7 @@ export function TrackingLabPage() {
 
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [enabled, setEnabled] = useState(false);
+  const [resolution, setResolution] = useState(() => cameraService.getResolution());
   const [cameraId, setCameraId] = useState(() => cameraService.getPreferredDevice());
   const [snapshot, setSnapshot] = useState<ReturnType<typeof handTrackingService.getState> | null>(null);
   const [devices, setDevices] = useState<CameraDevice[]>([]);
@@ -50,8 +52,6 @@ export function TrackingLabPage() {
       if (!stream) return stop('Камера недоступна. Проверьте выбранное устройство и разрешения браузера.');
       stream.getVideoTracks()[0].addEventListener('ended', ended, { once: true });
       player.srcObject = stream;
-      await player.play();
-      if (!active) return;
       if (!(await handTrackingService.start(player))) stop('Не удалось запустить отслеживание рук.');
     })().catch(() => stop('Ошибка камеры. Выберите другое устройство или повторите попытку.'));
 
@@ -64,7 +64,7 @@ export function TrackingLabPage() {
       cameraService.stop();
       player.srcObject = null;
     };
-  }, [enabled, cameraId]);
+  }, [enabled, cameraId, resolution]);
 
   useEffect(() => {
     if (!canvasRef.current || !videoRef.current) return;
@@ -125,6 +125,13 @@ export function TrackingLabPage() {
             <p role="status" className="font-semibold text-green-300">{enabled ? tracking : 'Камера выключена'}</p>
             {result && <>
               <p>Видно рук · {result.hands.length} · {snapshot?.fps} кадров/с · {result.imageWidth}×{result.imageHeight}</p>
+              {snapshot?.timerFrames !== null && snapshot?.timerFrames !== undefined &&
+                <p className={snapshot.timerFrames < 8 ? 'text-amber-200' : 'text-white/75'}>
+                  Кадров за 3 секунды с интервалом от 100 мс · {snapshot.timerFrames}.
+                  {snapshot.timerFrames < 8
+                    ? ' Для таймера нужно хотя бы 8. Закройте лишние приложения или снизьте разрешение.'
+                    : ' Для таймера нужно также держать руки в кадре.'}
+                </p>}
               <p>{vector && (vector[51] || vector[52]) ? 'Лицо видно' : 'Покажите лицо'} · {vector &&
                 hasShoulderScale(normalizeFrame(vector)) ? 'Плечи видны' : 'Покажите оба плеча'}</p>
             </>}
@@ -142,6 +149,11 @@ export function TrackingLabPage() {
                 {devices.map(device => <option key={device.deviceId} value={device.deviceId}>{device.label}</option>)}
               </select>
             </label>
+            <CameraResolution value={resolution} active={enabled} onChange={next => {
+              setSnapshot(null);
+              setCameraError(null);
+              setResolution(next);
+            }} />
           </div>
           {/* Hand Data */}
           {result && result.hands.length > 0 && (

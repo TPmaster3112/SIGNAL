@@ -91,11 +91,7 @@ export default function UzSLResearchPage() {
       stream.getVideoTracks()[0].addEventListener('ended', () => stop('Камера отключена.'), { once: true });
       const player = video.current;
       player.srcObject = stream;
-      await player.play();
-      if (!active) return;
-      const initialized = await handTrackingService.initialize();
-      if (!active) return;
-      if (!initialized || !(await handTrackingService.start(player))) stop('Не удалось запустить отслеживание.');
+      if (!(await handTrackingService.start(player))) stop('Не удалось запустить отслеживание.');
     })().catch((cause) => stop(message(cause)));
     return () => {
       active = false;

@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
+import { CameraResolution } from '../components/CameraResolution';
 import { cameraService } from '../services/camera';
 import type { CameraDevice } from '../services/camera';
 import { signalDB, importPersonalSigns } from '../store/signStore';
@@ -17,6 +18,7 @@ import type { CommunitySignPackage, BackupSign, BackupPoint } from '../services/
 export function SettingsPage() {
   const { signs, loadSigns } = useSignStore();
   const [devices, setDevices] = useState<CameraDevice[]>([]);
+  const [resolution, setResolution] = useState(() => cameraService.getResolution());
   const [selectedCamera, setSelectedCamera] = useState(() => cameraService.getPreferredDevice());
   const [recognitionThreshold, setRecognitionThreshold] = useState(0.7);
   const [minSamples, setMinSamples] = useState(5);
@@ -400,6 +402,7 @@ export function SettingsPage() {
             <p className="mt-2 text-sm text-white/75">
               Выбор не включает камеру. Он действует при следующем запуске и сбрасывается при перезагрузке страницы.
             </p>
+            <div className="mt-4"><CameraResolution value={resolution} onChange={setResolution} /></div>
             <Link className="mt-3 inline-block text-green-300 underline" to="/tracking-lab">Открыть проверку камеры</Link>
           </div>
 

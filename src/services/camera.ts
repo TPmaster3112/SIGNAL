@@ -1,3 +1,5 @@
+export type CaptureResolution = 'standard' | 'compact';
+
 export interface CameraDevice {
   deviceId: string;
   label: string;
@@ -16,6 +18,15 @@ class CameraService {
   private startRequest = 0;
   // Held in memory for this tab only. Device choice never grants capture permission.
   private preferredDevice = '';
+  private resolution: CaptureResolution = 'standard';
+
+  setResolution(resolution: CaptureResolution) {
+    this.resolution = resolution;
+  }
+
+  getResolution() {
+    return this.resolution;
+  }
 
   setPreferredDevice(deviceId: string) {
     this.preferredDevice = deviceId;
@@ -77,8 +88,8 @@ class CameraService {
         video: {
           deviceId: deviceId ? { exact: deviceId } : undefined,
           facingMode: deviceId ? undefined : facingMode,
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
+          width: { ideal: this.resolution === 'compact' ? 640 : 1280 },
+          height: { ideal: this.resolution === 'compact' ? 360 : 720 },
           frameRate: { ideal: 30 },
         },
         audio: false,
