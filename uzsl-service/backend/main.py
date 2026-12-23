@@ -15,10 +15,13 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
+from starlette.requests import ClientDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
+from backend import clip
 from backend.config import (
     BUFFER_SIZE, CHANNELS, DEFAULT_SIGNS, HAND_DISAPPEAR_TOLERANCE,
     MAX_LEN, MODEL_DIM, NUM_CLASSES,
@@ -39,6 +42,7 @@ model = None
 preprocess = None
 active_signs = DEFAULT_SIGNS
 active_model_version = "baseline-50"
+active_clip_key = None
 active_connections = 0
 inference_semaphore = None
 
@@ -107,19 +111,27 @@ def _load_model_bundle():
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global model, preprocess, active_signs, active_model_version, inference_semaphore
+    global model, preprocess, active_signs, active_model_version, inference_semaphore, active_clip_key
     checkpoint, active_signs, active_model_version = _load_model_bundle()
     torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
     model = SignLanguageModel(MAX_LEN, CHANNELS, len(active_signs), MODEL_DIM)
     model.load_state_dict(torch.load(checkpoint, map_location=device, weights_only=True), strict=True)
+    # Bind the isolated clip handshake to the loaded weights, labels and coordinate order.
+    weight_sha = hashlib.sha256(checkpoint.getbuffer()).hexdigest() if isinstance(checkpoint, io.BytesIO) else BASELINE_SHA256
+    active_clip_key = hashlib.sha256(json.dumps(
+        [clip.FORMAT, clip.LAYOUT_SHA, active_signs, weight_sha], separators=(",", ":")
+    ).encode("ascii")).hexdigest()
     del checkpoint
     model.to(device).eval()
     preprocess = Preprocess(MAX_LEN).to(device)
     inference_semaphore = asyncio.Semaphore(MAX_PARALLEL_INFERENCES)
-    yield
-    model = None
-    preprocess = None
-    inference_semaphore = None
+    try:
+        yield
+    finally:
+        model = None
+        preprocess = None
+        inference_semaphore = None
+        active_clip_key = None
 
 
 DEFAULT_ORIGINS = (
@@ -133,7 +145,7 @@ app = FastAPI(title='SIGNAL UzSL inference', version='1.0.0', lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
-    allow_methods=['GET'],
+    allow_methods=['GET', 'POST'],
     allow_headers=['*'],
 )
 
@@ -164,8 +176,6 @@ async def health():
 
 @app.get('/api/ready')
 async def ready():
-    from fastapi.responses import JSONResponse
-
     is_ready = model is not None and preprocess is not None
     payload = {
         'ready': is_ready,
@@ -178,7 +188,7 @@ async def ready():
     return payload
 
 
-def classify(frames: list[list[float]]) -> tuple[str, float]:
+def _logits(frames) -> torch.Tensor:
     if model is None or preprocess is None:
         raise RuntimeError('Model is not initialized')
     arr = np.asarray(frames, dtype=np.float32)
@@ -190,7 +200,15 @@ def classify(frames: list[list[float]]) -> tuple[str, float]:
     features = preprocess(values).unsqueeze(0)
     mask = torch.ones(1, MAX_LEN, dtype=torch.bool, device=device)
     with torch.inference_mode():
-        probabilities = torch.softmax(model(features, mask), dim=-1)
+        scores = model(features, mask)
+        if scores.shape != (1, len(active_signs)) or not torch.isfinite(scores).all():
+            raise RuntimeError("Invalid inference scores")
+        return scores
+
+
+def classify(frames: list[list[float]]) -> tuple[str, float]:
+    with torch.inference_mode():
+        probabilities = torch.softmax(_logits(frames), dim=-1)
         confidence, index = probabilities.max(dim=-1)
     idx = index.item()
     if idx < 0 or idx >= len(active_signs):
@@ -199,6 +217,79 @@ def classify(frames: list[list[float]]) -> tuple[str, float]:
     if not np.isfinite(conf):
         raise RuntimeError('Non-finite confidence produced by model')
     return active_signs[idx], round(conf, 4)
+
+
+def _clip_response(payload, status=200):
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+def _clip_ready():
+    return model is not None and preprocess is not None and active_clip_key and inference_semaphore is not None
+
+
+@app.get("/api/clip")
+async def clip_info():
+    if not _clip_ready():
+        return _clip_response({"error": "unavailable"}, 503)
+    return _clip_response({**model_info(), "format": clip.FORMAT, "layoutSha256": clip.LAYOUT_SHA,
+                           "modelKey": active_clip_key})
+
+
+async def _read_clip(request: Request) -> bytearray:
+    data = bytearray()
+    async for part in request.stream():
+        if len(data) + len(part) > clip.MAX_BYTES:
+            raise OverflowError
+        data.extend(part)
+    return data
+
+
+def _rank_clip(window: np.ndarray) -> list[int]:
+    # Match clipSuggestions' stable tie break on the original class order.
+    scores = _logits(window)[0].cpu().numpy()
+    return np.argsort(-scores, kind="stable")[:3].tolist()
+
+
+@app.post("/api/clip")
+async def infer_clip(request: Request):
+    """One user-confirmed clip. Never attach it to a WebSocket stream or training data."""
+    global active_connections
+    if request.headers.get("origin") not in (None, *ALLOWED_ORIGINS):
+        return _clip_response({"error": "origin"}, 403)
+    if not _clip_ready():
+        return _clip_response({"error": "unavailable"}, 503)
+    if request.headers.get("x-signal-model") != active_clip_key:
+        return _clip_response({"error": "model_changed"}, 409)
+    if request.headers.get("content-type") != "application/octet-stream" or "content-encoding" in request.headers:
+        return _clip_response({"error": "format"}, 415)
+    size = request.headers.get("content-length")
+    if size is not None and (not re.fullmatch(r"[0-9]{1,8}", size) or int(size) > clip.MAX_BYTES):
+        return _clip_response({"error": "size"}, 413)
+    if active_connections >= MAX_CONNECTIONS:
+        return _clip_response({"error": "busy"}, 429)
+    active_connections += 1
+    try:
+        try:
+            payload = await asyncio.wait_for(_read_clip(request), timeout=10)
+            if size is not None and len(payload) != int(size):
+                raise ValueError("Incomplete body")
+            window = clip.decode_clip(payload)
+        except ClientDisconnect:
+            return _clip_response({"error": "incomplete"}, 400)
+        except OverflowError:
+            return _clip_response({"error": "size"}, 413)
+        except asyncio.TimeoutError:
+            return _clip_response({"error": "timeout"}, 408)
+        except ValueError:
+            return _clip_response({"error": "invalid_clip"}, 422)
+        async with inference_semaphore:
+            try:
+                indices = await run_in_threadpool(_rank_clip, window)
+            except Exception:
+                return _clip_response({"error": "inference_failed"}, 503)
+        return _clip_response({"modelKey": active_clip_key, "indices": indices})
+    finally:
+        active_connections -= 1
 
 
 @app.websocket('/ws/infer')

@@ -9,20 +9,11 @@ import torch
 from backend.config import CHANNELS, MAX_LEN, MODEL_DIM
 from backend.model import SignLanguageModel
 from backend.preprocess import Preprocess
+from backend.sampling import resample_sign as resample
 from .intake import add_evidence_arguments, checked_inputs, save_private
 from .evidence import digest, verify_candidate, verify_reference
 from .registry_validators import BASELINE_CHECKPOINT_SHA256
 from .train import metrics_for
-
-
-def resample(sequence, timestamps, length):
-    positions = np.linspace(timestamps[0], timestamps[-1], length)
-    right = np.searchsorted(timestamps, positions, side="left").clip(0, len(timestamps) - 1)
-    left = np.maximum(right - 1, 0)
-    denominator = timestamps[right] - timestamps[left]
-    weight = np.divide(positions - timestamps[left], denominator,
-                       out=np.zeros_like(positions), where=denominator > 0)[:, None]
-    return sequence[left] * (1 - weight) + sequence[right] * weight
 
 
 def main():
@@ -45,7 +36,7 @@ def main():
     examples = []
     for utterance in test_records:
         source_frames = np.asarray([frame["landmarks"] for frame in utterance["frames"]], dtype=np.float32)
-        timestamps = np.asarray([frame["timestampMs"] for frame in utterance["frames"]], dtype=np.float32)
+        timestamps = np.asarray([frame["timestampMs"] for frame in utterance["frames"]], dtype=np.float64)
         for segment in utterance["segments"]:
             start, end = segment["startFrame"], segment["endFrame"]
             frames = source_frames[start:end]

@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { TimedGestureRecorder } from '../components/TimedGestureRecorder';
 import spec from '../data/uzslBaseline.json';
 import { openBaselineGraph } from '../services/uzslBrowserModel';
 import { clipSuggestions, clipWindow, type ClipFrame } from '../services/uzslClip';
-import { uzslDisplayName } from '../services/uzslInference';
+import { useRemoteClip } from '../hooks/useRemoteClip';
+import { UZSL_SERVER, uzslDisplayName } from '../services/uzslInference';
 
 type Model = Awaited<ReturnType<typeof openBaselineGraph>>;
-type Result = { ids: number[]; count: number; duration: number; visible: number };
+type ClipStats = { count: number; duration: number; visible: number };
+type Result = ClipStats & { ids: number[] };
 
 export default function UzSLClipPage() {
   const [params] = useSearchParams();
@@ -18,6 +20,18 @@ export default function UzSLClipPage() {
   const [active, setActive] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<Result | null>(null);
+  const [pending, setPending] = useState<ClipStats | null>(null);
+  const resetRemote = useCallback(() => {
+    setPending(null);
+    setResult(null);
+    setActive(false);
+    setTarget(index => index < spec.labels.length ? index : -1);
+  }, []);
+  const remote = useRemoteClip(resetRemote);
+  const {phase, contract} = remote.session;
+  const labels = contract?.labels ?? spec.labels;
+  const choosing = phase === 'idle' && state !== 'ready';
+  const locked = active || phase === 'pending' || phase === 'sending' || phase === 'connecting';
 
   useEffect(() => () => {
     controller.current?.abort();
@@ -27,6 +41,7 @@ export default function UzSLClipPage() {
 
   async function load(file?: File) {
     if (state !== 'idle') return;
+    remote.clearError();
     const task = new AbortController();
     controller.current = task;
     setError('');
@@ -45,13 +60,37 @@ export default function UzSLClipPage() {
   }
 
   async function classify(frames: ClipFrame[]) {
-    if (!model.current) throw new Error('Сначала загрузите модель.');
-    const input = clipWindow(frames);
     const count = frames.length;
-    const duration = frames[count - 1].timestampMs - frames[0].timestampMs;
-    const visible = frames.filter(f => f.landmarks.slice(1536).some(Boolean)).length;
-    const ids = clipSuggestions(await model.current.predict(input));
-    if (!controller.current?.signal.aborted) setResult({ ids, count, duration, visible });
+    const stats = {
+      count, duration: frames[count - 1].timestampMs - frames[0].timestampMs,
+      visible: frames.filter(f => f.landmarks.slice(1536).some(Boolean)).length,
+    };
+    if (phase === 'ready') {
+      remote.prepare(frames);
+      setPending(stats);
+      return;
+    }
+    if (!model.current) throw new Error('Сначала загрузите модель.');
+    const ids = clipSuggestions(await model.current.predict(clipWindow(frames)));
+    if (!controller.current?.signal.aborted) setResult({ ids, ...stats });
+  }
+
+  async function confirmUpload() {
+    if (!pending) return;
+    const ids = await remote.confirm();
+    if (ids) {
+      setResult({ids, ...pending});
+      setPending(null);
+    }
+  }
+
+  function closeLocal() {
+    controller.current?.abort();
+    void model.current?.release();
+    model.current = undefined;
+    setState('idle');
+    setResult(null);
+    setError('');
   }
 
   return <section className="mx-auto max-w-4xl space-y-5" lang="ru">
@@ -59,19 +98,20 @@ export default function UzSLClipPage() {
       <Link className="text-sm text-green-300 underline" to="/learn">← Все 50 жестов UzSL</Link>
       <h1 className="text-4xl font-semibold">Проверка <span className="text-green-300">целого жеста</span></h1>
       <p className="max-w-2xl text-white/75">Покажите одно движение от начала до конца. Здесь можно использовать одну или две руки.
-        Приложение распределит 32 кадра по всей записи и покажет три варианта основной модели.</p>
+        Приложение распределит 32 кадра по всей записи и покажет три варианта выбранной модели.</p>
     </header>
     <div className="grid gap-4 md:grid-cols-2">
       <div className="card min-w-0 space-y-4">
         <label className="block text-sm">Слово для самопроверки
-          <select className="input mt-1 w-full" disabled={active} value={target}
+          <select className="input mt-1 w-full" disabled={locked} value={target}
             onChange={e => { setResult(null); setTarget(Number(e.target.value)); }}>
             <option value={-1}>Без выбранного слова</option>
-            {spec.labels.map((id, index) => <option key={id} value={index}>{uzslDisplayName(id)}</option>)}
+            {labels.map((id, index) => <option key={id} value={index}>{uzslDisplayName(id)}</option>)}
           </select>
         </label>
-        <p className="text-sm text-white/70">Выбранное слово не передаётся модели. Камера отслеживает лицо, тело и кисти через MediaPipe с jsDelivr. Видео и координаты остаются на устройстве.</p>
-        {state !== 'ready' ? <>
+        <p className="text-sm text-white/70">Выбранное слово не передаётся модели. Камера отслеживает лицо, тело и кисти через MediaPipe с jsDelivr. Видео остаётся на устройстве.</p>
+        {choosing && <>
+          <h2 className="text-xl font-semibold">На устройстве · {spec.labels.length} жестов</h2>
           <button className="btn btn-accent w-full" disabled={state === 'loading'} onClick={() => void load()}>
             {state === 'loading' ? 'Загрузка…' : 'Загрузить модель · 7,1 МБ'}
           </button>
@@ -84,23 +124,51 @@ export default function UzSLClipPage() {
                 if (file) void load(file);
               }}/>
           </details>
-        </> : <TimedGestureRecorder hands="clip" testing onActive={value => {
+          {UZSL_SERVER && <details className="space-y-2 border-t border-white/15 pt-3 text-sm">
+            <summary className="cursor-pointer text-green-300">Проверка на сервере</summary>
+            <p className="break-words">Сервер {UZSL_SERVER.url} сообщит, какие классы доступны.
+              Для этого запроса камера и запись жеста не нужны.</p>
+            <p>Отправка координат лица и рук потребует отдельного подтверждения после записи.</p>
+            <button className="btn btn-outline btn-sm" disabled={state === 'loading'}
+              onClick={() => { setError(''); void remote.connect(); }}>Запросить список жестов сервера</button>
+          </details>}
+        </>}
+        {phase === 'connecting' && <p role="status">Получаем список классов с сервера…</p>}
+        {contract && <div className="space-y-2 text-sm">
+          <h2 className="text-xl font-semibold">Классов на сервере · {labels.length}</h2>
+          <p className="break-words text-white/75">{UZSL_SERVER?.url}</p>
+          <p>До вашего подтверждения координаты остаются на устройстве. При уходе со страницы запись удаляется.</p>
+        </div>}
+        {state === 'ready' && <p className="text-sm text-green-200">На устройстве · координаты остаются в браузере.</p>}
+        {(state === 'ready' || phase === 'ready') && <TimedGestureRecorder hands="clip" testing onActive={value => {
           if (value) setResult(null);
           setActive(value);
         }} onComplete={classify} />}
-        {error && <p className="break-words text-sm text-amber-200" role="alert">{error}</p>}
+        {phase === 'pending' && pending && <div className="space-y-3 rounded-xl border border-amber-300/40 p-3 text-sm">
+          <p role="status">Камера выключена. Подготовлено кадров · {pending.count}.</p>
+          <p>При отправке сервер получит время и координаты X и Y 118 точек лица и кистей для одной проверки.
+            Это чувствительные данные. Сервис не сохраняет запись и не использует её для обучения.</p>
+          <button className="btn btn-accent w-full" onClick={() => void confirmUpload()}>Отправить этот жест</button>
+          <button className="btn btn-outline w-full" onClick={() => { remote.reject(); setPending(null); }}>Удалить без отправки</button>
+        </div>}
+        {phase === 'sending' && <p role="status" className="text-sm">Идёт проверка. При отмене сервер уже мог получить координаты.</p>}
+        {phase !== 'idle' && <button className="text-sm underline" disabled={active} onClick={remote.close}>
+          {phase === 'sending' || phase === 'connecting' ? 'Отменить запрос' : 'Завершить серверную проверку'}
+        </button>}
+        {state === 'ready' && !active && <button className="text-sm underline" onClick={closeLocal}>Сменить способ проверки</button>}
+        {(error || remote.error) && <p className="break-words text-sm text-amber-200" role="alert">{error || remote.error}</p>}
       </div>
       <div className="card min-w-0 space-y-3">
         <h2 className="text-xl font-semibold">Варианты модели</h2>
         <div role="status">
           {result ? <>
             {target >= 0 && <p className="mb-3 font-semibold text-green-300">
-              {uzslDisplayName(spec.labels[target])} · {result.ids.includes(target)
+              {uzslDisplayName(labels[target])} · {result.ids.includes(target)
                 ? 'место ' + (result.ids.indexOf(target) + 1) + ' из трёх' : 'в тройку не попало'}
             </p>}
             <ol className="space-y-2">{result.ids.map((id, index) =>
               <li key={id} className="rounded-xl border border-white/15 p-3">
-                <span className="mr-3 font-mono text-green-300">{index + 1}</span>{uzslDisplayName(spec.labels[id])}
+                <span className="mr-3 font-mono text-green-300">{index + 1}</span>{uzslDisplayName(labels[id])}
               </li>)}</ol>
             <p className="mt-3 text-sm text-white/65">Кадров с рукой · {result.visible} из {result.count} · {(result.duration / 1000).toFixed(1)} с</p>
           </> : <p className="text-white/65">Три подсказки появятся после завершения жеста.</p>}

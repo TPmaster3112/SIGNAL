@@ -82,6 +82,8 @@ jobs:
           sparse-checkout: |
             /scripts/check_deployment.py
             /scripts/check_inference.py
+            /scripts/check_clip_service.py
+            /src/data/uzslClipLayout.json
             /src/data/uzslBaseline.json
             /src/data/uzslResearch.json
       - name: Verify deployed Pages index and both inference graphs
@@ -122,4 +124,20 @@ jobs:
           echo "Render WebSocket smoke test $RESULT" >> "$GITHUB_STEP_SUMMARY"
           if [ "$RESULT" = "failure" ]; then
             echo "::warning::Render inference over WebSocket was not verified."
+          fi
+
+      - name: Test Render isolated clip with a synthetic hand
+        if: steps.render.outcome == 'success'
+        id: clip
+        continue-on-error: true
+        timeout-minutes: 2
+        run: python3 scripts/check_clip_service.py
+      - name: Isolated clip smoke test ${{ steps.clip.outcome }}
+        if: ${{ !cancelled() }}
+        env:
+          RESULT: ${{ steps.clip.outcome }}
+        run: |
+          echo "Render isolated clip smoke test $RESULT" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RESULT" = "failure" ]; then
+            echo "::warning::The separate isolated clip service could not be verified."
           fi

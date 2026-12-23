@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from backend.config import DEFAULT_SIGNS
+from backend.sampling import resample_sign
 from .dataset_integrity import DEFAULT_SPLIT_POLICY, compute_participant_split, hand_slot_count, has_sampled_face_reference
 from .registry_validators import BASELINE_CHECKPOINT_SHA256
 from .pipeline_v5 import canonical_json_hash
@@ -256,14 +257,8 @@ def extract_examples(utterances, labels, sequence_length=32):
             start, end = segment["startFrame"], segment["endFrame"]
             sequence = frame_vectors[start:end]
             times = frame_times[start:end]
-            sample_times = np.linspace(times[0], times[-1], sequence_length)
-            right = np.searchsorted(times, sample_times, side="left").clip(0, len(times) - 1)
-            left = np.maximum(right - 1, 0)
-            denominator = times[right] - times[left]
-            weight = np.divide(sample_times - times[left], denominator,
-                               out=np.zeros_like(sample_times), where=denominator > 0)[:, None]
-            resampled = sequence[left] * (1 - weight) + sequence[right] * weight
-            if sequence_length == 32 and not np.any(resampled[:, 51:53].astype(np.float32)):
+            resampled = resample_sign(sequence, times, sequence_length)
+            if sequence_length == 32 and not np.any(resampled[:, 51:53]):
                 raise ValueError("Missing face landmark 17 after sampling")
             examples.append(resampled)
             targets.append(label_to_index[segment["gloss"]])

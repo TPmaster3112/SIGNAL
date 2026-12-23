@@ -27,7 +27,7 @@ export function inferenceEndpoint(configured?: string) {
 
 export const UZSL_SERVER = inferenceEndpoint(import.meta.env.VITE_UZSL_API_URL);
 
-function modelClasses(value: unknown): readonly string[] {
+export function modelClasses(value: unknown): readonly string[] {
   if (!value || typeof value !== 'object') throw new Error('Missing model metadata');
   const { language, modelVersion, sequenceFrames, classes, classIds } = value as Record<string, unknown>;
   if (language !== 'uzsl' || sequenceFrames !== 32 || !Array.isArray(classIds) ||

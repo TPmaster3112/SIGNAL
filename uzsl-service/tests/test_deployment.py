@@ -149,3 +149,56 @@ def test_only_verified_ready_releases_allow_inference(health, ready, code, monke
     with patch.object(check, "check", side_effect=[health, ready]):
         assert check.main() == code
     assert (tmp_path / "out").read_text() == f"health={health}\nready={ready}\n"
+
+
+def test_clip_deployment_checks_one_small_request_and_rejects_spurious_results(monkeypatch):
+    import check_clip_service as service
+    from backend.clip import decode_clip, MAX_BYTES
+    from types import SimpleNamespace
+
+    key = "9" * 64
+    info = {"classIds":check.BASE["labels"], "modelVersion":"baseline-50", "language":"uzsl",
+            "classes":50, "sequenceFrames":32, "modelKey":key, **service.LAYOUT}
+    expected = {"indices":[0, 34, 49], "modelKey":key}
+    reply = dict(expected)
+    requests = []
+
+    class Answer:
+        status = 200
+        headers = {"Access-Control-Allow-Origin":check.ORIGIN, "Cache-Control":"no-store",
+                   "Access-Control-Allow-Methods":"GET, POST", "Access-Control-Allow-Headers":"content-type,x-signal-model"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, size):
+            return json.dumps(reply).encode()[:size]
+
+    def fake_open(request, timeout):
+        assert timeout > 0 and request.full_url == check.RENDER + "clip"
+        headers = {name.lower(): value for name, value in request.header_items()}
+        assert headers["origin"] == check.ORIGIN
+        requests.append(request.get_method())
+        if request.get_method() == "POST":
+            assert headers["x-signal-model"] == key
+            assert headers["content-type"] == "application/octet-stream"
+            assert len(request.data) == 8 * 948 <= MAX_BYTES
+            window = decode_clip(request.data)
+            assert window.shape == (32,1662) and not window[:,1599:].any()
+        return Answer()
+
+    monkeypatch.setattr(service, "read", lambda *a, **kw: json.dumps(info))
+    monkeypatch.setattr(service, "build_opener", lambda *args: SimpleNamespace(open=fake_open))
+    service.verify()
+    assert requests == ["OPTIONS","POST"]
+    for field in [{"indices":[0, 2, 50]}, {"indices":[0, 0, 1]}, {"indices":[0, 1, True]},
+                  {"modelKey":"a"*64}, {"unrequested":"test"}]:
+        with patch.dict(reply, field), pytest.raises(ValueError):
+            service.verify()
+    requests.clear()
+    with patch.dict(info, {"layoutSha256":"0"*64}), pytest.raises(ValueError):
+        service.verify()
+    assert not requests
