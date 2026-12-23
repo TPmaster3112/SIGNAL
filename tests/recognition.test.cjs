@@ -113,7 +113,13 @@ test('shows ambiguity in saved-sample consistency instead of hiding it', () => {
     [template('first', 'Birinchi', frames), template('second', 'Ikkinchi', frames)],
     DEFAULT_CONFIG
   );
-  assert.equal(report.accuracyPercent, 50);
+  assert.equal(report.accuracyPercent, 0);
+  assert.equal(report.correctSamples, 0);
+  assert.equal(report.ambiguousSamples, 10);
+  assert.equal(report.withoutClassMatches, 10);
+  assert.deepEqual(report.perSign[1].withoutClassConfusions,[{signId:'first',label:'Birinchi',count:5}]);
+  assert.equal(report.perSign[0].confusions[0].signId, 'second');
+  assert.deepEqual(report.perSign[1].reviewExamples,[1,2,3,4,5]);
 });
 
 test('handles one-frame resampling and incompatible DTW inputs safely', () => {
@@ -189,4 +195,66 @@ test('personal capture, scoring and Talk share bounded configuration including m
     {...DEFAULT_CONFIG, minSamples:20, threshold:.5});
   assert.deepEqual(load(() => '{"minSamples":3, "recognitionThreshold":0.85}'),
     {...DEFAULT_CONFIG, minSamples:3, threshold:.85});
+});
+
+test('one sign per hand count cannot report a perfect personal vocabulary check',()=>{
+  const first=template('one','One',motion(1)), pairOnly=template('pair','Pair',pair());
+  const result=evaluateVocabulary([first,pairOnly]);
+  assert.equal(result.testedSamples,0);
+  assert.equal(result.unopposedSamples,10);
+  assert.equal(result.perSign[0].alternatives,0);
+  const mixed=evaluateVocabulary([first,pairOnly,template('other','Other',motion(-1))]);
+  assert.equal(mixed.testedSamples,10);
+  assert.equal(mixed.unopposedSamples,5);
+  assert.equal(mixed.correctSamples,10);
+  assert.equal(mixed.withoutClassMatches,0);
+  assert.equal(mixed.perSign[1].tested,0);
+  assert.equal(mixed.perSign[0].alternatives,1);
+});
+
+test('mislabelled, rejected and weak examples are distinguished without changing originals',()=>{
+  const good=template('one','One',motion(1)), rival=template('rival','Rival',motion(-1));
+  good.samples[1]={...good.samples[1],frames:motion(-1)};
+  const originals=JSON.stringify([good,rival]);
+  const r=evaluateVocabulary([good,rival]);
+  assert.equal(r.perSign[0].wrong,1);
+  assert.deepEqual(r.perSign[0].reviewExamples,[2]);
+  assert.equal(r.perSign[0].confusions[0].signId,'rival');
+  assert.equal(r.perSign[1].ambiguous,5);
+  assert.equal(r.wrongSamples,1);
+  assert.equal(r.ambiguousSamples,5);
+  assert.equal(r.correctSamples,4);
+  assert.equal(r.unknownSamples,0);
+  assert.equal(JSON.stringify([good,rival]),originals);
+  good.samples[1]={...good.samples[1],frames:makeSequence(makeHand({mirror:true}))};
+  const far=evaluateVocabulary([good,rival]);
+  assert.equal(far.unknownSamples,1);
+  assert.equal(far.correctSamples,9);
+});
+
+test('leave-one-out diagnostics reproduce live ranking, including long clips and exclusions',()=>{
+  const group=[template('up','Up',motion(1,88)),template('down','Down',motion(-1,80)),
+    template('still','Still',makeSequence(makeHand()))];
+  group[0].samples[0]={...group[0].samples[0],frames:motion(-1,11)};
+  group[1].samples[0]={...group[1].samples[0],frames:motion(-1,24)};
+  const progress=[];
+  const config={...DEFAULT_CONFIG,normalizeLength:18,maxFrames:16};
+  const report=evaluateVocabulary(group,config,percent=>progress.push(percent));
+  for (const item of group) {
+    const expected={wrong:0,correct:0,unknown:0,ambiguous:0,withoutClassMatches:0};
+    item.samples.forEach((sample,i)=>{
+      const remaining=group.map(t=>t===item?{...item,samples:item.samples.filter((_,j)=>j!==i)}:t);
+      const full=recognizeGesture(sample.frames,remaining,{...config,minSamples:1});
+      const held=recognizeGesture(sample.frames,group.filter(t=>t!==item),{...config,minSamples:1});
+      if(held.confidence==='high') expected.withoutClassMatches++;
+      if(full.confidence==='unknown') expected.unknown++;
+      else if(full.confidence==='low') expected.ambiguous++;
+      else if(full.signId===item.id) expected.correct++;
+      else expected.wrong++;
+    });
+    const result=report.perSign.find(r=>r.signId===item.id);
+    for(const [k,v] of Object.entries(expected)) assert.equal(result[k],v,k);
+  }
+  assert.equal(progress.at(-1),100);
+  assert.ok(progress.every((p,i)=>!i||progress[i-1]<p));
 });

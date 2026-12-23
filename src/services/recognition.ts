@@ -33,6 +33,11 @@ export interface RecognitionConfig {
 export interface VocabularyEvaluation {
   testedSamples: number;
   correctSamples: number;
+  ambiguousSamples: number;
+  unknownSamples: number;
+  wrongSamples: number;
+  unopposedSamples: number;
+  withoutClassMatches: number;
   accuracyPercent: number;
   classes: number;
   perSign: Array<{
@@ -40,6 +45,15 @@ export interface VocabularyEvaluation {
     label: string;
     tested: number;
     correct: number;
+    wrong: number;
+    ambiguous: number;
+    unknown: number;
+    unopposed: number;
+    alternatives: number;
+    withoutClassMatches: number;
+    confusions: Array<{signId:string; label:string; count:number}>;
+    withoutClassConfusions: Array<{signId:string; label:string; count:number}>;
+    reviewExamples: number[];
     accuracyPercent: number;
   }>;
 }
@@ -320,14 +334,7 @@ export function buildSignTemplates(signs: any[]): SignTemplate[] {
     }));
 }
 
-/**
- * Recognize a gesture sequence against trained templates
- */
-export function recognizeGesture(
-  liveFrames: Landmark[][],
-  templates: SignTemplate[],
-  config: RecognitionConfig = DEFAULT_CONFIG
-): RecognitionResult {
+function effectiveConfig(config: RecognitionConfig) {
   const threshold =
     Number.isFinite(config.threshold) && config.threshold > 0
       ? config.threshold
@@ -344,7 +351,24 @@ export function recognizeGesture(
     Number.isInteger(config.maxFrames) && config.maxFrames > 0
       ? config.maxFrames
       : DEFAULT_CONFIG.maxFrames;
+  return { threshold, minSamples, normalizeLength, maxFrames };
+}
 
+function matchConfidence(distance: number, second: number, threshold: number): RecognitionResult['confidence'] {
+  if (!Number.isFinite(distance) || distance >= threshold) return 'unknown';
+  const separated = second - distance > Math.max(0.08, threshold * 0.15, distance * 0.2);
+  return distance < threshold * 0.6 && separated ? 'high' : 'low';
+}
+
+/**
+ * Recognize a gesture sequence against trained templates
+ */
+export function recognizeGesture(
+  liveFrames: Landmark[][],
+  templates: SignTemplate[],
+  config: RecognitionConfig = DEFAULT_CONFIG
+): RecognitionResult {
+  const { threshold, minSamples, normalizeLength, maxFrames } = effectiveConfig(config);
   const usableLiveFrames = usableSequence(liveFrames);
   if (usableLiveFrames.length < 3) {
     return {
@@ -427,26 +451,17 @@ export function recognizeGesture(
     };
   }
 
-  // Determine confidence
-  let confidence: 'high' | 'low' | 'unknown' = 'unknown';
+  const confidence = matchConfidence(bestMatch.distance, secondBest?.distance ?? Infinity, threshold);
   let recognizedSignId: string | null = null;
   let recognizedLabel = '';
   let recognizedMeaning = '';
 
-  if (bestMatch.distance < threshold) {
-    // A near-perfect score is not trustworthy if another class is equally close.
-    const wellSeparated =
-      !secondBest ||
-      secondBest.distance - bestMatch.distance >
-        Math.max(0.08, threshold * 0.15, bestMatch.distance * 0.2);
-    confidence = bestMatch.distance < threshold * 0.6 && wellSeparated ? 'high' : 'low';
-
+  if (confidence !== 'unknown') {
     recognizedSignId = bestMatch.signId;
     const template = templates.find((t) => t.id === bestMatch.signId);
     recognizedLabel = template?.label || bestMatch.label;
     recognizedMeaning = template?.meaning || '';
   } else {
-    confidence = 'unknown';
     recognizedMeaning = "I don't recognize this sign";
   }
 
@@ -461,59 +476,121 @@ export function recognizeGesture(
 }
 
 /**
- * Leave-one-recording-out diagnostic for the user's saved vocabulary.
- * This measures consistency with saved examples, not real-world accuracy.
+ * Leave one recording out, then remove the whole expected class. The second
+ * check measures confusion inside this library, not real-world unknown recall.
+ * Prepare each trajectory once and retain only the nearest two competing signs.
  */
 export function evaluateVocabulary(
   templates: SignTemplate[],
-  config: RecognitionConfig = DEFAULT_CONFIG
+  config: RecognitionConfig = DEFAULT_CONFIG,
+  progress?: (percent: number) => void,
 ): VocabularyEvaluation {
-  const eligible = templates
-    .map((template) => ({
-      ...template,
-      samples: template.samples.filter(
-        (sample) => usableSequence(sample.frames).length >= 3
-      ),
-    }))
-    .filter((template) => template.samples.length >= 2);
-
-  const perSign = eligible.map((expected) => {
-    let correct = 0;
-    let tested = 0;
-
-    expected.samples.forEach((sample, heldOutIndex) => {
-      const trainingTemplates = eligible.map((template) => ({
-        ...template,
-        samples:
-          template.id === expected.id
-            ? template.samples.filter((_, index) => index !== heldOutIndex)
-            : template.samples,
-      }));
-      const result = recognizeGesture(sample.frames, trainingTemplates, {
-        ...config,
-        minSamples: 1,
-      });
-      tested++;
-      if (result.signId === expected.id) correct++;
-    });
-
-    return {
-      signId: expected.id,
-      label: expected.label,
-      tested,
-      correct,
-      accuracyPercent: tested ? Math.round((correct / tested) * 100) : 0,
-    };
+  const { threshold, normalizeLength, maxFrames } = effectiveConfig(config);
+  const eligible = templates.flatMap(template => {
+    const usable = template.samples.map((sample, index) => ({
+      index: index + 1, frames: usableSequence(sample.frames),
+    })).filter(({frames}) => frames.length >= 3);
+    if (usable.length < 2 || !usable.every(u => u.frames[0].length === usable[0].frames[0].length)) return [];
+    return [{ id: template.id, label: template.label, size: usable[0].frames[0].length, usable }];
   });
 
-  const testedSamples = perSign.reduce((total, row) => total + row.tested, 0);
-  const correctSamples = perSign.reduce((total, row) => total + row.correct, 0);
+  type Near = { owner: number; distance: number };
+  const samples = eligible.map((item, owner) => item.usable.map(({frames,index}) => {
+    const saved = resampleSequence(sequenceFeatures(frames), normalizeLength);
+    // A long live query is trimmed by recognizeGesture. A stored reference is not.
+    const query = frames.length > maxFrames
+      ? resampleSequence(sequenceFeatures(frames.slice(-maxFrames)), normalizeLength) : saved;
+    return { index, owner, saved, query, own: Infinity, others: [] as Near[] };
+  }));
+  type Probe = typeof samples[number][number];
+  function observe(probe: Probe, owner: number, distance: number) {
+    if (!Number.isFinite(distance)) return;
+    if (probe.owner === owner) {
+      probe.own = Math.min(probe.own, distance);
+      return;
+    }
+    const others = probe.others;
+    const existing = others.find(row => row.owner === owner);
+    if (existing) existing.distance = Math.min(existing.distance, distance);
+    else others.push({ owner, distance });
+    others.sort((a,b) => a.distance - b.distance || a.owner - b.owner);
+    if (others.length > 2) others.pop();
+  }
+
+  const bySize = new Map<number, Probe[]>();
+  for (const [i,item] of eligible.entries()) {
+    if (!bySize.has(item.size)) bySize.set(item.size, []);
+    bySize.get(item.size)!.push(...samples[i]);
+  }
+  const comparable = [...bySize.values()].filter(group => group.some(s => s.owner !== group[0].owner));
+  const pairs = comparable.reduce((n,g) => n + g.length*(g.length-1)/2, 0);
+  let done = 0, last = -1;
+  for (const group of comparable) {
+    for (let i = 0; i < group.length-1; i++) {
+      const a = group[i];
+      for (let j = i+1; j < group.length; j++) {
+        const b = group[j];
+        const distance = dtwDistance(a.query, b.saved);
+        observe(a,b.owner,distance);
+        // Symmetric DTW unless at least one query was shortened.
+        observe(b,a.owner,a.query === a.saved && b.query === b.saved
+          ? distance : dtwDistance(b.query, a.saved));
+      }
+      done += group.length-i-1;
+      const percent = Math.floor(done*100/pairs);
+      if (percent > last) progress?.(percent);
+      last = percent;
+    }
+  }
+  if (!pairs) progress?.(100);
+
+  const perSign = eligible.map(({id,label,size}, owner) => {
+    const alternatives = eligible.filter(item => item.size === size && item.id !== id).length;
+    const reviewExamples: number[] = [];
+    const conflicts = new Map<number,number>();
+    const excluded = new Map<number,number>();
+    let tested = 0, correct = 0, ambiguous = 0, wrong = 0, unknown = 0, withoutClassMatches = 0;
+    if (alternatives) for (const sample of samples[owner]) {
+      const [other, next] = sample.others;
+      const competitor = other?.distance ?? Infinity;
+      const runnerUp = next?.distance ?? Infinity;
+      const isOwn = sample.own <= competitor;
+      const confidence = matchConfidence(Math.min(sample.own, competitor),
+        isOwn ? competitor : Math.min(sample.own, runnerUp), threshold);
+      tested++;
+      if (confidence === 'high' && isOwn) correct++;
+      else {
+        reviewExamples.push(sample.index);
+        if (confidence === 'unknown') unknown++;
+        else if (confidence === 'low') ambiguous++;
+        else wrong++;
+      }
+      // If this sign were absent, would another template pass the strong-match gate?
+      if (other && matchConfidence(competitor, runnerUp, threshold) === 'high') {
+        withoutClassMatches++;
+        excluded.set(other.owner, (excluded.get(other.owner) ?? 0)+1);
+      }
+      if (other && competitor < threshold && (confidence === 'low' || !isOwn)) {
+        conflicts.set(other.owner, (conflicts.get(other.owner) ?? 0)+1);
+      }
+    }
+    const list = (counts: Map<number,number>) => [...counts].map(([index,count]) => ({
+      signId: eligible[index].id, label: eligible[index].label, count,
+    })).sort((a,b) => b.count - a.count || a.signId.localeCompare(b.signId));
+    return { signId:id, label, tested, correct, ambiguous, wrong, unknown, alternatives,
+      confusions: list(conflicts), withoutClassConfusions: list(excluded),
+      unopposed:samples[owner].length - tested, withoutClassMatches, reviewExamples,
+      accuracyPercent: tested ? Math.round(correct/tested*100) : 0 };
+  });
+
+  const total = (key: 'tested'|'correct'|'wrong'|'unknown'|'ambiguous'|'unopposed'|'withoutClassMatches') =>
+    perSign.reduce((n,row) => n+row[key], 0);
+  const testedSamples = total('tested'), correctSamples = total('correct');
   return {
-    testedSamples,
-    correctSamples,
-    accuracyPercent: testedSamples ? Math.round((correctSamples / testedSamples) * 100) : 0,
-    classes: eligible.length,
-    perSign,
+    testedSamples, correctSamples, ambiguousSamples:total('ambiguous'), unknownSamples:total('unknown'),
+    wrongSamples:total('wrong'), unopposedSamples:total('unopposed'), withoutClassMatches:total('withoutClassMatches'),
+    accuracyPercent: testedSamples ? Math.round(correctSamples/testedSamples*100) : 0,
+    classes: eligible.length, perSign,
   };
 }
 

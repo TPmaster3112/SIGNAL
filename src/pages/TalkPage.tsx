@@ -7,7 +7,8 @@ import type { HandTrackingResult } from '../services/handTracking';
 import type { Landmark } from '../services/handTracking';
 import { getSpeechLanguageOptions, speechService } from '../services/speech';
 import { useSignStore } from '../store/signStore';
-import { buildSignTemplates, personalFrame, recognizeGesture, personalConfig } from '../services/recognition';
+import { runPersonalJob } from '../services/personalWorker';
+import { buildSignTemplates, personalFrame, personalConfig } from '../services/recognition';
 import { showSuccess, showError, showInfo } from '../components/Toaster';
 import { PERSONAL_LANGUAGE_CODE, SIGN_LANGUAGES } from '../data/signLanguages';
 import { uzslDisplayName, type UzslPrediction } from '../services/uzslInference';
@@ -40,6 +41,7 @@ export function TalkPage() {
     signId: string | null;
     meaning: string;
     confidenceScore?: number;
+    singleTemplate?: boolean;
   } | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [lastSpoken, setLastSpoken] = useState<string>('');
@@ -47,7 +49,7 @@ export function TalkPage() {
   const [isRecordingGesture, setIsRecordingGesture] = useState(false);
   const [gestureBuffer, setGestureBuffer] = useState<Landmark[][]>([]);
   const lastPersonalFrame = useRef({ time: -Infinity, side: '' });
-  const pendingPersonal = useRef<number | null>(null);
+  const pendingPersonal = useRef<AbortController | null>(null);
   const [personalCamera, setPersonalCamera] = useState(false);
   const [recognitionConfig] = useState(personalConfig);
   const [trackingSnapshot, setTrackingSnapshot] = useState<HandTrackingResult | null>(null);
@@ -366,10 +368,10 @@ export function TalkPage() {
     setRecognitionResult(null);
     lastPersonalFrame.current = { time: -Infinity, side: '' };
     return () => {
-      if (pendingPersonal.current !== null) cancelAnimationFrame(pendingPersonal.current);
+      pendingPersonal.current?.abort();
       pendingPersonal.current = null;
     };
-  }, [activeLanguageCode, pretrainedModelId, personalCamera, cameraActive]);
+  }, [activeLanguageCode, pretrainedModelId, personalCamera, cameraActive, templates]);
 
   const performRecognition = useCallback(
     (frames: Landmark[][]) => {
@@ -387,10 +389,10 @@ export function TalkPage() {
 
       setIsProcessing(true);
 
-      // Use requestAnimationFrame to not block UI
-      pendingPersonal.current = requestAnimationFrame(() => {
-        pendingPersonal.current = null;
-        const result = recognizeGesture(frames, templates, recognitionConfig);
+      const task = new AbortController();
+      pendingPersonal.current = task;
+      void runPersonalJob({ kind: 'recognize', frames, templates, config: recognitionConfig }, task.signal).then(result => {
+        if (task.signal.aborted || document.hidden) return;
         const meaning = result.meaning.startsWith('Need ')
           ? `Tanish uchun har bir imoga kamida ${recognitionConfig.minSamples} ta namuna kerak.`
           : result.meaning === "I don't recognize this sign"
@@ -402,9 +404,16 @@ export function TalkPage() {
           text: result.label,
           confidence: result.confidence,
           signId: result.signId,
+          singleTemplate: !!result.signId && result.allScores.length === 1,
           meaning,
         });
-        setIsProcessing(false);
+      }).catch(() => {
+        if (!task.signal.aborted) showError('Imoni tekshirish tugallanmadi. Qayta urinib ko‘ring.');
+      }).finally(() => {
+        if (pendingPersonal.current === task) {
+          pendingPersonal.current = null;
+          setIsProcessing(false);
+        }
       });
     },
     [templates, recognitionConfig, personalCamera, cameraActive, pretrainedModelId, activeLanguageCode]
@@ -1091,7 +1100,7 @@ export function TalkPage() {
       {/* Recognition Result - Inline with camera section for better UX */}
       {activeLanguageCode !== 'uzsl' && recognitionResult && (
         <section
-          className={`card border-l-4 ${recognitionResult.confidence === 'high' ? 'border-lime' : recognitionResult.confidence === 'low' ? 'border-yellow-400' : 'border-pink'} animate-slide-up`}
+          className={`card border-l-4 ${recognitionResult.confidence === 'unknown' ? 'border-pink' : recognitionResult.confidence === 'low' || recognitionResult.singleTemplate ? 'border-yellow-400' : 'border-lime'} animate-slide-up`}
           aria-labelledby="recognition-heading"
           role="status"
           aria-live="polite"
@@ -1099,7 +1108,9 @@ export function TalkPage() {
           <div className="flex items-start justify-between gap-4">
             <div className="flex-1">
               <h3 id="recognition-heading" className="font-display font-bold text-heading-sm mb-2">
-                {recognitionResult.confidence === 'high'
+                {recognitionResult.singleTemplate
+                  ? 'Solishtirish uchun faqat bitta imo bor. Natijani tekshiring.'
+                  : recognitionResult.confidence === 'high'
                   ? '✓ Imo aniq tanildi'
                   : recognitionResult.confidence === 'low'
                     ? '⚠ Noaniq moslik'

@@ -1,15 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { Landmark } from '../services/handTracking';
-import { buildSignTemplates, personalConfig, evaluateVocabulary, recognizeGesture } from '../services/recognition';
+import { PersonalVocabularyCheck } from './PersonalVocabularyCheck';
+import { runPersonalJob } from '../services/personalWorker';
+import { buildSignTemplates, personalConfig } from '../services/recognition';
 import { useSignStore, type Sign } from '../store/signStore';
 import { TimedGestureRecorder } from './TimedGestureRecorder';
 import { showError } from './Toaster';
 
-export function PersonalSignPanel({ sign, active, onActive }: {
+export function PersonalSignPanel({ sign, active, onActive, openSign }: {
   sign: Sign;
   active: boolean;
   onActive: (active: boolean) => void;
+  openSign: (id: string) => void;
 }) {
   const navigate = useNavigate();
   const [config] = useState(personalConfig);
@@ -18,12 +21,22 @@ export function PersonalSignPanel({ sign, active, onActive }: {
   const [twoHands, setTwoHands] = useState(false);
   const [testing, setTesting] = useState(false);
   const [feedback, setFeedback] = useState('');
-  const [evaluation, setEvaluation] = useState<ReturnType<typeof evaluateVocabulary> | null>(null);
+  const attempt = useRef<AbortController|null>(null);
   const total = sign.samples.length;
   const paired = total ? sign.samples[0].landmarks[0].length === 42 : twoHands;
   const trained = signs.filter(item => item.samples.length >= required);
-  const canTest = total >= required && trained.length >= 2;
-  useEffect(() => setEvaluation(null), [signs]);
+  const canTest = total >= required;
+  const hasAlternative = trained.some(item => item.id !== sign.id &&
+    item.samples[0]?.landmarks[0]?.length === (paired ? 42 : 21));
+  useEffect(() => {
+    const stop = () => attempt.current?.abort();
+    const hide = () => { if (document.hidden) stop(); };
+    document.addEventListener('visibilitychange', hide);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', hide);
+    };
+  }, [signs]);
   useEffect(() => {
     document.getElementById('detail-heading')?.focus();
   }, [sign.id]);
@@ -34,11 +47,23 @@ export function PersonalSignPanel({ sign, active, onActive }: {
       setFeedback('Пример сохранён на устройстве. Кадров с жестом — ' + frames.length + '.');
       return;
     }
-    const result = recognizeGesture(frames, buildSignTemplates(trained), config);
-    if (!result.signId) setFeedback('Совпадения нет. Попробуйте показать жест ещё раз.');
-    else if (result.confidence === 'low') setFeedback('Неоднозначный результат. Ближайший пример — ' + result.label + '.');
-    else setFeedback((sign.id === result.signId ? 'Жест совпал' : 'Вместо выбранного жеста найден другой') +
-      ' — ' + result.label + '.');
+    const controller = new AbortController();
+    attempt.current = controller;
+    try {
+      const result = await runPersonalJob({
+        kind: 'recognize', frames, templates: buildSignTemplates(trained), config,
+      }, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!result.signId) setFeedback('Совпадения нет. Попробуйте показать жест ещё раз.');
+      else if (result.confidence === 'low') setFeedback('Неоднозначный результат. Ближайший пример — ' + result.label + '.');
+      else if (result.allScores.length === 1) setFeedback('Движение похоже на единственный подходящий жест — ' + result.label + '.');
+      else setFeedback((sign.id === result.signId ? 'Жест совпал' : 'Вместо выбранного жеста найден другой') +
+        ' — ' + result.label + '.');
+    } catch {
+      if (!controller.signal.aborted) setFeedback('Не удалось сравнить жест на устройстве. Повторите попытку.');
+    } finally {
+      if (attempt.current === controller) attempt.current = null;
+    }
   }
 
   async function remove(id: string) {
@@ -70,8 +95,11 @@ export function PersonalSignPanel({ sign, active, onActive }: {
       <label><input type="radio" name="hands" checked={!paired} onChange={() => setTwoHands(false)} /> Одна рука</label>
       <label><input type="radio" name="hands" checked={paired} onChange={() => setTwoHands(true)} /> Две руки</label>
     </fieldset>
+    {testing && canTest && !hasAlternative && <p className="text-amber-200">
+      Пока можно проверить сходство только с этим жестом. Чтобы различать жесты, добавьте другой с тем же числом рук.
+    </p>}
     {testing && !canTest ?
-      <p>Для проверки запишите по {required} примеров этого и ещё одного жеста. Старайтесь повторить движение в разном темпе.</p>
+      <p>Перед проверкой запишите {required} примеров этого жеста. Старайтесь повторить движение в разном темпе.</p>
       : <TimedGestureRecorder hands={paired ? 2 : 1} testing={testing}
           onActive={value => { if (value) setFeedback(''); onActive(value); }} onComplete={complete} />}
     {feedback && <p role="status" className="break-words text-green-200">{feedback}</p>}
@@ -85,16 +113,12 @@ export function PersonalSignPanel({ sign, active, onActive }: {
         </li>)}
       </ul>
     </div>}
-    {testing && <div className="space-y-2 border-t border-white/10 pt-3">
-      <button className="btn btn-outline btn-sm" disabled={active || signs.filter(s => s.samples.length >= 2).length < 2}
-        onClick={() => setEvaluation(evaluateVocabulary(buildSignTemplates(signs), config))}>Сравнить сохранённые примеры</button>
-      <p className="text-white/65">Нужно два жеста минимум с двумя примерами. Каждый пример сравнивается с остальными.
-        Процент совпадений относится только к этой библиотеке.</p>
-      {evaluation && <div role="status">
-        <strong>Совпадения · {evaluation.correctSamples} из {evaluation.testedSamples} ({evaluation.accuracyPercent}%)</strong>
-        {evaluation.perSign.map(row => <p key={row.signId} className="break-words">{row.label} · {row.correct} из {row.tested}</p>)}
-      </div>}
-    </div>}
+    {testing && <PersonalVocabularyCheck signs={signs} config={config} active={active}
+      openSign={id => {
+        setFeedback('');
+        setTesting(false);
+        openSign(id);
+      }} />}
     {total >= required && <button disabled={active} className="btn btn-outline btn-sm"
       onClick={() => navigate('/talk', {state: {personal: true}})}>Открыть личный словарь в разговоре</button>}
   </div>;

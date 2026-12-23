@@ -311,7 +311,7 @@ export function MySignsPage() {
         >
           {selectedSign ? (
             <PersonalSignPanel key={selectedSign.id} sign={selectedSign} active={isRecording}
-              onActive={setIsRecording} />
+              onActive={setIsRecording} openSign={setSelectedId} />
           ) : (
             <div className="card flex-1 flex flex-col items-center justify-center text-center">
               <svg
